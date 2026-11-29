@@ -37,10 +37,10 @@ bool RenderPlayerChaosCheat(const char* key)
 		return true;
 	}
 	if (strcmp(key, "heal") == 0) {
-		if (Menu::Action("Heal + armour + repair", locked, Menu::ICON_HEART, "heal",
+		if (Menu::Action("Full Restore", locked, Menu::ICON_HEART, "heal",
 			"Restores full health, armour, and your current vehicle.")) {
 			Engine::Queue(Op::HealRepair);
-			Overlay::ShowToast("Health & armour", "Fully restored", Menu::ICON_HEART);
+			Overlay::ShowToast("Full Restore", "Health, armour & vehicle restored", Menu::ICON_HEART);
 		}
 		return true;
 	}
