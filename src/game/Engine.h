@@ -32,8 +32,8 @@ enum class Op {
 	ExplodeNearbyVehs,
 	VehShockwave,
 	SpawnClone,
-	AddCash,
-	ResetCash,
+	MaxAllMoney,
+	ResetAllMoney,
 	MaxStats,
 	ApplySeason,
 	UnlockWeatherPin

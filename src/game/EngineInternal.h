@@ -37,6 +37,7 @@ typedef int      (*GetIntNoArg_t)();
 typedef float    (*GetCrimMax_t)(uint32_t, float);
 typedef void     (*CallArgPtr_t)(void*);
 typedef int64_t  (*GetInvCount_t)(uint8_t*, uint32_t, uint32_t);
+typedef bool     (*UpdateInvStack_t)(uint8_t*, uint8_t*, uint32_t*, uint8_t*, void*);
 
 struct VelTracker {
 	uint8_t* ent;
@@ -130,7 +131,7 @@ void GrantFallProtection(uint8_t* ped, uint64_t now, uint64_t ms);
 void SpawnExplosion(int type, float x, float y, float z);
 int ReadWanted(uint8_t* ped);
 void StepWanted(uint8_t* ped, uint64_t now);
-void ApplyCashAction(uint8_t* ped, bool resetZero, int64_t delta);
+void ApplyAllMoneyAction(uint8_t* ped, bool resetZero);
 void ApplyMaxStats();
 void SpawnPlayerClone(uint8_t* ped);
 void TickGodMode(uint8_t* ped, uint64_t now);

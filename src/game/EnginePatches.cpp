@@ -198,6 +198,14 @@ bool SetNoMoneyDecrease(bool on)
 	static const uint8_t kOrig2[7] = { 0xC7, 0x04, 0x24, 0x00, 0x00, 0x00, 0x00 };
 	static const uint8_t kHook2[7] = { 0xE9, 0xA4, 0x9B, 0x8C, 0x06, 0x90, 0x90 };
 
+	static const uint8_t kCaveConfisc[34] = {
+		0x9C, 0x41, 0x81, 0xF8, 0x76, 0x8B, 0x98, 0x73, 0x75, 0x12, 0x50, 0x48,
+		0x8B, 0x45, 0x00, 0x48, 0x81, 0x78, 0x08, 0x90, 0xA0, 0x2D, 0x02, 0x58,
+		0x75, 0x02, 0x9D, 0xC3, 0x9D, 0xE9, 0x1E, 0x59, 0x73, 0xF9
+	};
+	static const uint8_t kOrigConfisc[5] = { 0xE8, 0x9D, 0xF4, 0xFF, 0xFF };
+	static const uint8_t kHookConfisc[5] = { 0xE8, 0x5D, 0x9B, 0x8C, 0x06 };
+
 	if (g_patchMailbox.daemonAlive) {
 		PatchEntry batch[4];
 		uint32_t cnt = 0;
@@ -216,13 +224,20 @@ bool SetNoMoneyDecrease(bool on)
 		}
 		int r = Runtime::PatchMailboxBatch(batch, cnt);
 		Log("patch nomoney (%u ops, en=%d): mailbox r=%d", (unsigned)cnt, on ? 1 : 0, r);
-		return r == 1;
+		if (r != 1) return false;
+		if (g_base == 0x400000ull) {
+			PatchCaveHook(CaveNoConfisc, kCaveConfisc, sizeof(kCaveConfisc),
+				PatchNoConfiscHook, kOrigConfisc, kHookConfisc, sizeof(kOrigConfisc), on);
+		}
+		return true;
 	}
 
 	bool ok1 = PatchCaveHook(CaveNoMoney1, kCave1, sizeof(kCave1), PatchNoMoneyHook1, kOrig1, kHook1, sizeof(kOrig1), on);
 	bool ok2 = true;
 	if (g_base == 0x400000ull) {
 		ok2 = PatchCaveHook(CaveNoMoney2, kCave2, sizeof(kCave2), PatchNoMoneyHook2, kOrig2, kHook2, sizeof(kOrig2), on);
+		PatchCaveHook(CaveNoConfisc, kCaveConfisc, sizeof(kCaveConfisc),
+			PatchNoConfiscHook, kOrigConfisc, kHookConfisc, sizeof(kOrigConfisc), on);
 	}
 	return ok1 && ok2;
 }

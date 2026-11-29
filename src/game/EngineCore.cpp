@@ -288,11 +288,11 @@ namespace {
 		case Op::SpawnClone:
 			SpawnPlayerClone(ped);
 			break;
-		case Op::AddCash:
-			ApplyCashAction(ped, false, a.arg);
+		case Op::MaxAllMoney:
+			ApplyAllMoneyAction(ped, false);
 			break;
-		case Op::ResetCash:
-			ApplyCashAction(ped, true, 0);
+		case Op::ResetAllMoney:
+			ApplyAllMoneyAction(ped, true);
 			break;
 		case Op::MaxStats:
 			ApplyMaxStats();

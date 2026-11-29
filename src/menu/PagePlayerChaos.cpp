@@ -16,13 +16,6 @@ namespace {
 		SyncSavedCheats();
 		Overlay::ShowToast("Never wanted", "Turned off to apply stars", Menu::ICON_EYE_OFF);
 	}
-
-	void CashAndStatsPage()
-	{
-		RenderCheatByKey("nomoney");
-		RenderCheatByKey("maxstats");
-		RenderCheatByKey("cash_zero");
-	}
 }
 
 bool RenderPlayerChaosCheat(const char* key)
@@ -98,22 +91,22 @@ bool RenderPlayerChaosCheat(const char* key)
 		return true;
 	}
 	if (strcmp(key, "cash_add") == 0) {
-		if (Menu::Action("Add $250,000", locked, Menu::ICON_CASH, "cash_add",
-			"Adds $250,000 straight to your active character's cash wallet.")) {
-			Engine::Queue(Op::AddCash, 250000);
+		if (Menu::Action("Max all money", locked, Menu::ICON_CASH, "cash_add",
+			"Maxes Pocket Cash ($20k), BuckMe Checking, Family Savings & Home Stash.")) {
+			Engine::Queue(Op::MaxAllMoney);
 		}
 		return true;
 	}
 	if (strcmp(key, "cash_zero") == 0) {
-		if (Menu::Action("Reset cash ($0)", locked, Menu::ICON_CASH_OFF, "cash_zero",
-			"Resets your active character's cash balance to $0.")) {
-			Engine::Queue(Op::ResetCash);
+		if (Menu::Action("Reset all money ($0)", locked, Menu::ICON_CASH_OFF, "cash_zero",
+			"Resets all available cash, bank, savings, and stash accounts to $0.")) {
+			Engine::Queue(Op::ResetAllMoney);
 		}
 		return true;
 	}
 	if (strcmp(key, "nomoney") == 0) {
 		if (Menu::Toggle("No money decrease", &g_st.noMoneyDec, locked, Menu::ICON_CASH, "nomoney",
-			"Blocks cash spending so purchases never drain your wallet.")) {
+			"Purchases, deaths, and arrests never drain or wipe your money.")) {
 			ApplyPatchToggle(&g_st.noMoneyDec, Engine::SetNoMoneyDecrease, Menu::ICON_CASH);
 		}
 		return true;
@@ -232,8 +225,9 @@ void PlayerPage()
 
 	Menu::Section("MONEY & STATS");
 	RenderCheatByKey("cash_add");
-	Menu::Sub("Cash & stats options", CashAndStatsPage, Menu::ICON_TROPHY, nullptr,
-		"No money decrease, max character stats, and reset cash.");
+	RenderCheatByKey("nomoney");
+	RenderCheatByKey("maxstats");
+	RenderCheatByKey("cash_zero");
 }
 
 void ChaosPage()
