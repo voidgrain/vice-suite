@@ -1,0 +1,15 @@
+#pragma once
+
+namespace std {
+
+template <typename T>
+class atomic {
+    T val_;
+public:
+    constexpr atomic() : val_{} {}
+    constexpr atomic(T v) : val_(v) {}
+    T load() const { return __atomic_load_n(&val_, __ATOMIC_SEQ_CST); }
+    void store(T v) { __atomic_store_n(&val_, v, __ATOMIC_SEQ_CST); }
+};
+
+}

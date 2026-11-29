@@ -1,0 +1,7 @@
+build/
+releases/
+tools/bake_assets
+__pycache__/
+*.o
+*.elf
+.DS_Store
