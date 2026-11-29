@@ -3,6 +3,7 @@
 #include "core/Log.h"
 #include "menu/Menu.h"
 #include <pad.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -80,6 +81,130 @@ namespace {
 	struct CashBfsItem { uint8_t* node; uint8_t depth; };
 	CashBfsItem s_cashQueue[512];
 
+	struct BoxDef {
+		uint32_t boxHash;
+		uint32_t slotHash;
+		int64_t  cap;
+	};
+
+	// Story-unlocked BuckMe Checking boxes in exact fill/spend order (total up to $2,000,000).
+	const BoxDef kCheckingBoxes[4] = {
+		{ 0x26457C8Eu, 0x006854CFu,   15000ll },
+		{ 0x33894998u, 0x81CC2559u,   85000ll },
+		{ 0x00FC0216u, 0x9E5F7B71u,  400000ll },
+		{ 0xDB44180Cu, 0x33AFF5CFu, 1500000ll },
+	};
+
+	// Story-unlocked Family Savings goal boxes in exact fill order (total up to $2,000,000).
+	const BoxDef kSavingsBoxes[5] = {
+		{ 0xCFEFDCF1u, 0x937A1270u,    5000ll },
+		{ 0xB84A2DA6u, 0x788D0627u,   95000ll },
+		{ 0xA61B8949u, 0xA4373F43u,  400000ll },
+		{ 0x6AB81283u, 0x8D339A67u,  500000ll },
+		{ 0x88E64EDFu, 0x3AFC3978u, 1000000ll },
+	};
+
+	const int64_t kPocketCashCap = 20000ll;
+	const int64_t kHomeStashCap  = 20000ll;
+
+	struct StackSlot {
+		uint8_t* stack;
+		int64_t  cap;
+		int64_t  cur;
+	};
+
+	struct AccountInfo {
+		int64_t balance;
+		int64_t cap;
+		uint8_t boxes;
+		bool    found;
+		bool    writable;
+	};
+
+	struct ResolvedAccount {
+		AccountInfo info;
+		StackSlot   boxes[8];
+		int         boxCount;
+		uint8_t*    extraStacks[16];
+		int         extraCount;
+		int64_t     extraBalance;
+	};
+
+	struct StackUpdateDesc {
+		uint64_t pad00[2];       // 0x00..0x0F
+		uint64_t parentGuidLo;   // 0x10
+		uint64_t parentGuidHi;   // 0x18
+		int64_t  newQty;         // 0x20
+		uint64_t pad28;          // 0x28
+		uint32_t pad30;          // 0x30
+		uint32_t reasonHash;     // 0x34
+		uint32_t pad38;          // 0x38
+		uint32_t slotHash;       // 0x3C
+		uint32_t pad40;          // 0x40
+		uint8_t  pad44;          // 0x44
+		uint8_t  flags;          // 0x45
+		uint8_t  changeMask;     // 0x46
+		uint8_t  mode;           // 0x47
+		void*    metaPtr;        // 0x48
+		void*    auxPtr;         // 0x50
+		uint8_t  outStatus;      // 0x58
+		uint8_t  pad59[7];       // 0x59..0x5F
+	};
+	static_assert(offsetof(StackUpdateDesc, parentGuidLo) == 0x10, "desc +0x10");
+	static_assert(offsetof(StackUpdateDesc, parentGuidHi) == 0x18, "desc +0x18");
+	static_assert(offsetof(StackUpdateDesc, newQty)       == 0x20, "desc +0x20");
+	static_assert(offsetof(StackUpdateDesc, reasonHash)   == 0x34, "desc +0x34");
+	static_assert(offsetof(StackUpdateDesc, slotHash)     == 0x3C, "desc +0x3C");
+	static_assert(offsetof(StackUpdateDesc, flags)        == 0x45, "desc +0x45");
+	static_assert(offsetof(StackUpdateDesc, changeMask)   == 0x46, "desc +0x46");
+	static_assert(offsetof(StackUpdateDesc, mode)         == 0x47, "desc +0x47");
+	static_assert(offsetof(StackUpdateDesc, metaPtr)      == 0x48, "desc +0x48");
+	static_assert(offsetof(StackUpdateDesc, auxPtr)       == 0x50, "desc +0x50");
+
+	bool SetStackQuantityNative(uint8_t* invInner, uint8_t* inv, uint8_t* stack, int64_t newQty, CashVmaCache* vc)
+	{
+		if (!stack || !vc->Write((uint64_t)(stack + 0x18), 8)) return false;
+		if (newQty < 0) newQty = 0;
+
+		uint8_t* parent = *(uint8_t**)(stack + 0x30);
+		if (invInner && inv && parent &&
+			vc->Read((uint64_t)invInner, 0xC0) &&
+			vc->Read((uint64_t)inv, 0x30) &&
+			vc->Read((uint64_t)parent, 0x38) &&
+			vc->Read((uint64_t)stack, 0x50)) {
+			StackUpdateDesc desc;
+			memset(&desc, 0, sizeof(desc));
+			desc.parentGuidLo = *(const uint64_t*)(parent + 0x20);
+			desc.parentGuidHi = *(const uint64_t*)(parent + 0x28);
+			desc.newQty       = newQty;
+			desc.reasonHash   = 0;
+			desc.slotHash     = *(const uint32_t*)(stack + 0x40);
+			desc.flags        = *(const uint8_t*)(stack + 0x44);
+
+			uint32_t evId = 0;
+			// Lock invInner's critical section (+0x90) just like Rockstar's 0x26A1DB0 caller.
+			Fn<CallArgPtr_t>(PhysicsLock)(invInner + 0x90);
+			bool ok = Fn<UpdateInvStack_t>(UpdateInventoryStack)(invInner, inv, &evId, stack, &desc);
+			// If No Money Decrease is active during an explicit Reset, ensure stack quantity reflects target.
+			if (*(int64_t*)(stack + 0x18) != newQty) {
+				*(int64_t*)(stack + 0x18) = newQty;
+			}
+			Fn<CallArgPtr_t>(PhysicsUnlock)(invInner + 0x90);
+			return ok;
+		}
+
+		*(int64_t*)(stack + 0x18) = newQty;
+		return true;
+	}
+
+	uint32_t ReadItemHash(uint8_t* node, CashVmaCache* vc)
+	{
+		if (!node || !vc->Read((uint64_t)node, 0x50)) return 0;
+		uint8_t* idef = *(uint8_t**)(node + 0x38);
+		if (!idef || !vc->Read((uint64_t)idef, 0x18)) return 0;
+		return *(const uint32_t*)(idef + 0x08);
+	}
+
 	bool GetPlayerInventoryRoot(uint8_t* ped, CashVmaCache* vc, uint8_t** outRoot, uint8_t** outInv, uint32_t* outActiveChar)
 	{
 		if (outRoot) *outRoot = nullptr;
@@ -119,6 +244,20 @@ namespace {
 		return nullptr;
 	}
 
+	uint8_t* FindDirectChildByItem(uint8_t* parent, CashVmaCache* vc, uint32_t targetItem)
+	{
+		if (!parent || !targetItem) return nullptr;
+		if (!vc->Read((uint64_t)parent, 0x50)) return nullptr;
+		uint8_t** children = *(uint8_t***)(parent + 0x08);
+		uint16_t cnt = *(const uint16_t*)(parent + 0x10);
+		if (!children || cnt == 0 || cnt > 256 || !vc->Read((uint64_t)children, (uint64_t)cnt * 8u)) return nullptr;
+		for (uint16_t i = 0; i < cnt; i++) {
+			uint8_t* ch = children[i];
+			if (ch && ReadItemHash(ch, vc) == targetItem) return ch;
+		}
+		return nullptr;
+	}
+
 	// Breadth-first search skips massive (>256-child) wardrobe containers so budget is never exhausted.
 	uint8_t* FindCashStackBfs(uint8_t* start, CashVmaCache* vc, bool requireWalletLoc)
 	{
@@ -129,12 +268,9 @@ namespace {
 			CashBfsItem cur = s_cashQueue[qHead++];
 			uint8_t* stack = cur.node;
 			if (!stack || cur.depth > 5 || !vc->Read((uint64_t)stack, 0x50)) continue;
-			uint8_t* idef = *(uint8_t**)(stack + 0x38);
-			if (idef && vc->Read((uint64_t)idef, 0x18)) {
-				if (*(const uint32_t*)(idef + 0x08) == ItemCurrencyCash) {
-					if (!requireWalletLoc || *(const uint32_t*)(stack + 0x40) == LocWallet) {
-						return stack;
-					}
+			if (ReadItemHash(stack, vc) == ItemCurrencyCash) {
+				if (!requireWalletLoc || *(const uint32_t*)(stack + 0x40) == LocWallet) {
+					return stack;
 				}
 			}
 			if (cur.depth >= 5) continue;
@@ -148,28 +284,137 @@ namespace {
 		return nullptr;
 	}
 
-	uint8_t* FindActiveCashStack(uint8_t* ped, CashVmaCache* vc, uint8_t** outInv)
+	void CollectPocketAccount(uint8_t* root, CashVmaCache* vc, uint32_t charLoc, ResolvedAccount* out)
 	{
-		uint8_t* root = nullptr;
-		uint8_t* inv = nullptr;
-		uint32_t activeChar = 0;
-		if (!GetPlayerInventoryRoot(ped, vc, &root, &inv, &activeChar)) return nullptr;
-		if (outInv) *outInv = inv;
+		memset(out, 0, sizeof(*out));
+		out->info.cap = kPocketCashCap;
+		if (!root || !charLoc) return;
+		uint8_t* charNode = FindDirectChildByLoc(root, vc, charLoc);
+		if (!charNode) return;
 
-		uint8_t* charNode = FindDirectChildByLoc(root, vc, activeChar);
-		// 1. Active character's dedicated wallet slot (LocWallet)
-		if (charNode) {
-			uint8_t* s = FindCashStackBfs(charNode, vc, true);
-			if (s) return s;
+		uint8_t* walletGrp = FindDirectChildByItem(charNode, vc, ItemWalletGroup);
+		uint8_t* walletBox = walletGrp ? FindDirectChildByItem(walletGrp, vc, ItemWalletBox) : nullptr;
+		if (!walletBox && walletGrp) walletBox = FindDirectChildByLoc(walletGrp, vc, LocCashContainer);
+
+		uint8_t* stack = nullptr;
+		if (walletBox && vc->Read((uint64_t)walletBox, 0x50)) {
+			uint8_t** ch = *(uint8_t***)(walletBox + 0x08);
+			uint16_t cnt = *(const uint16_t*)(walletBox + 0x10);
+			if (ch && cnt > 0 && cnt <= 32 && vc->Read((uint64_t)ch, (uint64_t)cnt * 8u)) {
+				for (uint16_t i = 0; i < cnt; i++) {
+					if (ch[i] && ReadItemHash(ch[i], vc) == ItemCurrencyCash &&
+						*(const uint32_t*)(ch[i] + 0x40) == LocWallet) {
+						stack = ch[i];
+						break;
+					}
+				}
+			}
 		}
-		// 2. Any protagonist's dedicated wallet slot (LocWallet) across the inventory root
-		if (uint8_t* w = FindCashStackBfs(root, vc, true)) return w;
-		// 3. Fallback: any currency stack under active character or root
-		if (charNode) {
-			uint8_t* s = FindCashStackBfs(charNode, vc, false);
-			if (s) return s;
+		if (!stack) stack = FindCashStackBfs(charNode, vc, true);
+
+		out->info.found = (walletBox != nullptr || walletGrp != nullptr || stack != nullptr);
+		if (stack && vc->Write((uint64_t)(stack + 0x18), 8)) {
+			int64_t cur = *(const int64_t*)(stack + 0x18);
+			if (cur < 0) cur = 0;
+			out->boxes[0] = { stack, kPocketCashCap, cur };
+			out->boxCount = 1;
+			out->info.balance = cur;
+			out->info.boxes = 1;
+			out->info.writable = true;
 		}
-		return FindCashStackBfs(root, vc, false);
+	}
+
+	void CollectBoxedAccount(uint8_t* root, CashVmaCache* vc, uint32_t acctItemHash,
+		const BoxDef* defs, int defCount, ResolvedAccount* out)
+	{
+		memset(out, 0, sizeof(*out));
+		if (!root) return;
+		uint8_t* acctNode = FindDirectChildByItem(root, vc, acctItemHash);
+		if (!acctNode || !vc->Read((uint64_t)acctNode, 0x50)) return;
+		out->info.found = true;
+
+		uint8_t** children = *(uint8_t***)(acctNode + 0x08);
+		uint16_t cnt = *(const uint16_t*)(acctNode + 0x10);
+		if (!children || cnt == 0 || cnt > 64 || !vc->Read((uint64_t)children, (uint64_t)cnt * 8u)) return;
+
+		// Collect known deposit boxes in strict fill order so money stays spendable and save-safe.
+		for (int d = 0; d < defCount && out->boxCount < 8; d++) {
+			for (uint16_t i = 0; i < cnt; i++) {
+				uint8_t* box = children[i];
+				if (!box || ReadItemHash(box, vc) != defs[d].boxHash) continue;
+				uint8_t** bch = *(uint8_t***)(box + 0x08);
+				uint16_t bcnt = *(const uint16_t*)(box + 0x10);
+				if (!bch || bcnt == 0 || bcnt > 128 || !vc->Read((uint64_t)bch, (uint64_t)bcnt * 8u)) break;
+				bool gotFirst = false;
+				for (uint16_t k = 0; k < bcnt; k++) {
+					uint8_t* st = bch[k];
+					if (!st || ReadItemHash(st, vc) != ItemCurrencyCash) continue;
+					if (!vc->Write((uint64_t)(st + 0x18), 8)) continue;
+					int64_t q = *(const int64_t*)(st + 0x18);
+					if (q < 0) q = 0;
+					if (!gotFirst) {
+						out->boxes[out->boxCount++] = { st, defs[d].cap, q };
+						out->info.balance += q;
+						out->info.cap += defs[d].cap;
+						gotFirst = true;
+					} else if (out->extraCount < 16) {
+						out->extraStacks[out->extraCount++] = st;
+						out->extraBalance += q;
+						out->info.balance += q;
+					}
+				}
+				break;
+			}
+		}
+
+		out->info.boxes = (uint8_t)out->boxCount;
+		out->info.writable = (out->boxCount > 0);
+	}
+
+	void CollectHomeStashAccount(uint8_t* root, CashVmaCache* vc, ResolvedAccount* out)
+	{
+		memset(out, 0, sizeof(*out));
+		out->info.cap = kHomeStashCap;
+		if (!root) return;
+		uint8_t* prop = FindDirectChildByItem(root, vc, ItemPropertyStorage);
+		if (!prop || !vc->Read((uint64_t)prop, 0x50)) return;
+		out->info.found = true;
+
+		uint8_t** children = *(uint8_t***)(prop + 0x08);
+		uint16_t cnt = *(const uint16_t*)(prop + 0x10);
+		if (!children || cnt == 0 || cnt > 64 || !vc->Read((uint64_t)children, (uint64_t)cnt * 8u)) return;
+
+		int64_t capSum = 0;
+		for (uint16_t i = 0; i < cnt && out->boxCount < 8; i++) {
+			uint8_t* box = children[i];
+			if (!box || !vc->Read((uint64_t)box, 0x50)) continue;
+			if (*(const uint32_t*)(box + 0x40) != LocCashContainer) continue;
+			uint8_t** bch = *(uint8_t***)(box + 0x08);
+			uint16_t bcnt = *(const uint16_t*)(box + 0x10);
+			if (!bch || bcnt == 0 || bcnt > 32 || !vc->Read((uint64_t)bch, (uint64_t)bcnt * 8u)) continue;
+			for (uint16_t k = 0; k < bcnt && out->boxCount < 8; k++) {
+				uint8_t* st = bch[k];
+				if (!st || ReadItemHash(st, vc) != ItemCurrencyCash) continue;
+				if (!vc->Write((uint64_t)(st + 0x18), 8)) continue;
+				int64_t q = *(const int64_t*)(st + 0x18);
+				if (q < 0) q = 0;
+				out->boxes[out->boxCount++] = { st, kHomeStashCap, q };
+				out->info.balance += q;
+				capSum += kHomeStashCap;
+			}
+		}
+		if (out->boxCount > 0) {
+			out->info.cap = capSum;
+			out->info.boxes = (uint8_t)out->boxCount;
+			out->info.writable = true;
+		}
+	}
+
+	uint32_t OtherCharLoc(uint32_t activeChar)
+	{
+		if (activeChar == LocChar0) return LocChar1;
+		if (activeChar == LocChar1) return LocChar0;
+		return 0;
 	}
 }
 
@@ -387,33 +632,80 @@ void StepWanted(uint8_t* ped, uint64_t now)
 	if (g_wantedStepsLeft <= 0) g_wantedTarget = -1;
 }
 
-void ApplyCashAction(uint8_t* ped, bool resetZero, int64_t delta)
+void ApplyAllMoneyAction(uint8_t* ped, bool resetZero)
 {
 	CashVmaCache vc;
 	vc.Reset();
+	uint8_t* root = nullptr;
 	uint8_t* inv = nullptr;
-	uint8_t* stack = FindActiveCashStack(ped, &vc, &inv);
-	if (!stack || !vc.Write((uint64_t)(stack + 0x18), 8)) {
-		Log("cash: wallet stack not found (ped=%p)", ped);
-		PublishActionEvent("Cash", "Wallet not ready - enter free roam", Menu::ICON_CASH_OFF, true);
+	uint32_t activeChar = 0;
+	if (!GetPlayerInventoryRoot(ped, &vc, &root, &inv, &activeChar)) {
+		Log("money(all): inventory root not ready (ped=%p)", ped);
+		PublishActionEvent(resetZero ? "Reset all money" : "Max all money",
+			"Inventory not ready - enter free roam", Menu::ICON_CASH_OFF, true);
 		return;
 	}
-	int64_t hudBefore = inv ? Fn<GetInvCount_t>(GetInvItemCount)(inv, ItemCurrencyCash, GroupCurrencyCash) : -1;
-	int64_t cur = *(int64_t*)(stack + 0x18);
-	int64_t next = resetZero ? 0 : (cur + delta);
-	if (next < 0) next = 0;
-	if (next > 999999999ll) next = 999999999ll;
-	*(int64_t*)(stack + 0x18) = next;
-	int64_t hudAfter = inv ? Fn<GetInvCount_t>(GetInvItemCount)(inv, ItemCurrencyCash, GroupCurrencyCash) : next;
+	uint8_t* invInner = inv ? *(uint8_t**)(inv + 0x10) : nullptr;
 
-	char fmt[32], sub[64];
-	FormatCash(hudAfter >= 0 ? hudAfter : next, fmt, sizeof(fmt));
-	snprintf(sub, sizeof(sub), resetZero ? "Reset to %s" : "Now %s", fmt);
-	PublishActionEvent("Cash", sub, resetZero ? Menu::ICON_CASH_OFF : Menu::ICON_CASH);
-	Log("cash: stack=%p loc=0x%08x %lld -> %lld (hud %lld -> %lld)",
-		stack, *(const uint32_t*)(stack + 0x40),
-		(long long)cur, (long long)next,
-		(long long)hudBefore, (long long)hudAfter);
+	ResolvedAccount accts[5];
+	static const char* const kNames[5] = {
+		"Pocket", "Partner", "Checking", "Savings", "HomeStash"
+	};
+	CollectPocketAccount(root, &vc, activeChar, &accts[0]);
+	CollectPocketAccount(root, &vc, OtherCharLoc(activeChar), &accts[1]);
+	CollectBoxedAccount(root, &vc, ItemBankChecking, kCheckingBoxes, 4, &accts[2]);
+	CollectBoxedAccount(root, &vc, ItemBankSavings, kSavingsBoxes, 5, &accts[3]);
+	CollectHomeStashAccount(root, &vc, &accts[4]);
+
+	int updatedAccts = 0;
+	int64_t grandTotal = 0;
+	for (int a = 0; a < 5; a++) {
+		ResolvedAccount& r = accts[a];
+		if (!r.info.writable || r.boxCount == 0) continue;
+
+		int nativeOk = 0;
+		int64_t after = 0;
+		for (int i = 0; i < r.boxCount; i++) {
+			int64_t put = resetZero ? 0 : r.boxes[i].cap;
+			if (!resetZero && put == r.boxes[i].cur && put > 0) {
+				SetStackQuantityNative(invInner, inv, r.boxes[i].stack, put - 1, &vc);
+			}
+			if (SetStackQuantityNative(invInner, inv, r.boxes[i].stack, put, &vc)) nativeOk++;
+			after += put;
+		}
+		if (resetZero) {
+			for (int i = 0; i < r.extraCount; i++) {
+				SetStackQuantityNative(invInner, inv, r.extraStacks[i], 0, &vc);
+			}
+		} else {
+			after += r.extraBalance;
+		}
+
+		updatedAccts++;
+		grandTotal += after;
+		Log("money(%s %s): boxes=%d native=%d %lld -> %lld (cap=%lld)",
+			kNames[a], resetZero ? "reset" : "max", r.boxCount, nativeOk,
+			(long long)r.info.balance, (long long)after, (long long)r.info.cap);
+	}
+
+	if (updatedAccts == 0) {
+		PublishActionEvent(resetZero ? "Reset all money" : "Max all money",
+			"No active money slots - get $1 first", Menu::ICON_CASH_OFF, true);
+		return;
+	}
+
+	char sub[64];
+	if (resetZero) {
+		snprintf(sub, sizeof(sub), "%d account%s reset to $0",
+			updatedAccts, updatedAccts == 1 ? "" : "s");
+	} else {
+		char fmt[28];
+		FormatCash(grandTotal, fmt, sizeof(fmt));
+		snprintf(sub, sizeof(sub), "%d account%s maxed (%s)",
+			updatedAccts, updatedAccts == 1 ? "" : "s", fmt);
+	}
+	PublishActionEvent(resetZero ? "Reset all money" : "Max all money",
+		sub, resetZero ? Menu::ICON_CASH_OFF : Menu::ICON_CASH);
 }
 
 void ApplyMaxStats()
