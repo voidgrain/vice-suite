@@ -40,6 +40,7 @@ namespace {
 	uint8_t* s_godVeh = nullptr;
 	bool s_vehGodApplied = false;
 	uint64_t s_lastVehGodMs = 0, s_lastVehHealthMs = 0, s_lastVehAutoFixMs = 0;
+	uint64_t s_lastCheatHealRepairMs = 0;
 
 	bool LookupModel(uint64_t hash, uint32_t* model)
 	{
@@ -86,14 +87,43 @@ bool SafeVehicleValid(uint8_t* ped, uint8_t* veh)
 	return HasPhysicsCollider(vh);
 }
 
-void SafeRepairVehicle(uint8_t* ped, uint8_t* veh)
+void SafeCheatHealRepair(uint64_t now)
+{
+	// Never invoke Rockstar's CheatHealRepair twice within 250 ms across overlapping features
+	if (s_lastCheatHealRepairMs && now >= s_lastCheatHealRepairMs && now - s_lastCheatHealRepairMs < 250) return;
+	s_lastCheatHealRepairMs = now;
+	Fn<Void_t>(CheatHealRepair)();
+}
+
+void RestoreVehiclePartsHealth(uint8_t* veh)
+{
+	if (!veh || !Readable((uint64_t)veh, 0xA0)) return;
+	uint32_t vh = HandleOf(veh);
+	if (!vh || ((vh >> 17) & 0x1Fu) != 2u) return;
+	// Uses Rockstar's vehicle parts health component (0x28BDB0) rather than ped HealthRestore (0x4F0C3B0).
+	uint8_t* comp = Fn<GetComp_t>(GetVehPartsComp)(vh);
+	if (!comp || !Readable((uint64_t)comp, 0xD0)) return;
+	uint32_t count = *(const uint32_t*)(comp + 0xC4);
+	uint8_t* arr = *(uint8_t**)(comp + 0xC8);
+	if (!arr || count == 0 || count > 256) return;
+	if (!WritablePtr((uint64_t)arr, (uint64_t)count * 20u)) return;
+	for (uint32_t i = 0; i < count; i++) {
+		uint8_t* p = arr + (uint64_t)i * 20u;
+		float maxHp = *(const float*)(p + 0x00);
+		if (maxHp < 0.0f) maxHp = 0.0f;
+		float curHp = *(const float*)(p + 0x04);
+		if (maxHp > curHp) *(uint8_t*)(p + 0x11) = 1;
+		*(float*)(p + 0x04) = maxHp;
+	}
+}
+
+void SafeRepairVehicle(uint8_t* ped, uint8_t* veh, uint64_t now)
 {
 	if (!SafeVehicleValid(ped, veh)) return;
 	uint32_t vh = HandleOf(veh);
-	Log("repair veh %p handle %08x (CheatHealRepair+HealthRestore)", veh, vh);
-	// Use Rockstar's crash-free CheatHealRepair (0x53775C0) + HealthRestore (0x4F0C3B0).
-	Fn<Void_t>(CheatHealRepair)();
-	Fn<Handle_t>(HealthRestore)(vh);
+	Log("repair veh %p handle %08x", veh, vh);
+	SafeCheatHealRepair(now);
+	RestoreVehiclePartsHealth(veh);
 	Log("repair veh ok");
 }
 
@@ -272,12 +302,12 @@ void TickVehicleCheats(uint8_t* ped, uint8_t* veh, uint64_t now)
 
 	if ((wantVehGod || wantAutoFix) && now - s_lastVehHealthMs >= 250) {
 		s_lastVehHealthMs = now;
-		Fn<Handle_t>(HealthRestore)(HandleOf(veh));
+		RestoreVehiclePartsHealth(veh);
 	}
 
 	if (wantAutoFix && now - s_lastVehAutoFixMs >= 2000) {
 		s_lastVehAutoFixMs = now;
-		Fn<Void_t>(CheatHealRepair)();
+		SafeCheatHealRepair(now);
 	}
 }
 

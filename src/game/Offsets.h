@@ -40,6 +40,7 @@ const uint64_t CheatWeather    = 0x53780C0;
 // functions
 const uint64_t PhysicsUnlock        = 0x1000;     // (void* physicsSingleton)
 const uint64_t PhysicsLock          = 0x1050;     // (void* physicsSingleton)
+const uint64_t GetVehPartsComp      = 0x28BDB0;   // (u32 vehHandle) -> vehPartsComp*
 const uint64_t GetPhysicsCollider   = 0x497140;   // (u32 entityHandle) -> collider*
 const uint64_t GetPedDamage         = 0x5F3320;   // (u32 pedHandle) -> vital/life comp*
 const uint64_t StreamReadyA         = 0x693730;   // (u16* req) -> bool
@@ -52,6 +53,7 @@ const uint64_t GetCrimState         = 0x1642630;  // () -> int (7 = ready)
 const uint64_t ExplodeRelease       = 0x1832910;  // (void* ptr, void** slot)
 const uint64_t StreamRequest        = 0x1908520;  // (u16* req, u32* model, ctx, 0, 9, 1, 0, aux)
 const uint64_t SetStatValue         = 0x1A4AA80;  // (void* statObj, int value)
+const uint64_t GetInvItemCount      = 0x1ADDB30;  // (void* inv, u32 itemHash, u32 groupHash) -> i64
 const uint64_t GetPedInventoryComp  = 0x1ADFF60;  // (u32 pedHandle) -> invComp*
 const uint64_t SetColliderVelocity  = 0x1E7C8A0;  // (void* sub, __m128 vel)
 const uint64_t SetEntityFlag        = 0x1FD29E0;  // (u8* ent, u32 flag, int value)
@@ -120,6 +122,7 @@ const uint64_t CaveNoMoney2         = 0x8F6BEC0;  // 45 bytes  (ends 0x8F6BEED)
 // inventory & season hashes
 const uint32_t WantedLevel          = 0x5EFC;     // in the player component
 const uint32_t ItemCurrencyCash     = 0x7C407083u;
+const uint32_t GroupCurrencyCash    = 0x96F2DE61u;
 const uint32_t LocWallet            = 0xF8248DC6u;
 const uint32_t LocNone              = 0xA1212100u;
 const uint32_t SeasonWinterHash     = 0x3EAC282Au;

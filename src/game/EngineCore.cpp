@@ -94,9 +94,9 @@ namespace {
 		Log("op %d arg=%lld ped=%p veh=%p", (int)a.op, (long long)a.arg, ped, veh);
 		switch (a.op) {
 		case Op::HealRepair:
-			Fn<Void_t>(CheatHealRepair)();
+			SafeCheatHealRepair(now);
 			Fn<Handle_t>(HealthRestore)(HandleOf(ped));
-			if (SafeVehicleValid(ped, veh)) Fn<Handle_t>(HealthRestore)(HandleOf(veh));
+			if (SafeVehicleValid(ped, veh)) RestoreVehiclePartsHealth(veh);
 			break;
 		case Op::SetWanted: {
 			int tgt = (int)a.arg;
@@ -136,7 +136,7 @@ namespace {
 		}
 		case Op::SpawnVehicle: StartSpawn((int)a.arg, now); break;
 		case Op::VehFix:
-			SafeRepairVehicle(ped, veh);
+			SafeRepairVehicle(ped, veh, now);
 			break;
 		case Op::VehBoost:
 			if (SafeVehicleValid(ped, veh)) {

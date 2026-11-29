@@ -36,6 +36,7 @@ typedef uint8_t* (*GetPtrNoArg_t)();
 typedef int      (*GetIntNoArg_t)();
 typedef float    (*GetCrimMax_t)(uint32_t, float);
 typedef void     (*CallArgPtr_t)(void*);
+typedef int64_t  (*GetInvCount_t)(uint8_t*, uint32_t, uint32_t);
 
 struct VelTracker {
 	uint8_t* ent;
@@ -139,7 +140,9 @@ void TickChaos(uint8_t* ped, uint8_t* veh, uint64_t now);
 
 // Vehicle streaming spawner, repair, physics & cheats (EngineVehicle.cpp)
 bool SafeVehicleValid(uint8_t* ped, uint8_t* veh);
-void SafeRepairVehicle(uint8_t* ped, uint8_t* veh);
+void SafeCheatHealRepair(uint64_t now);
+void RestoreVehiclePartsHealth(uint8_t* veh);
+void SafeRepairVehicle(uint8_t* ped, uint8_t* veh, uint64_t now);
 void FlipVehicleUpright(uint8_t* veh);
 int CollectNearbyVehicles(uint8_t* refEnt, uint8_t* skipVeh, float maxDistSq, VehEntry* out, int capOut);
 void StartSpawn(int index, uint64_t now);

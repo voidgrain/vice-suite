@@ -12,7 +12,7 @@ namespace Engine {
 namespace Detail {
 
 namespace {
-	uint64_t s_lastWantedMs = 0, s_lastGodHealMs = 0;
+	uint64_t s_lastWantedMs = 0;
 	uint64_t s_lastHornBoostMs = 0;
 	bool s_godApplied = false;
 	uint32_t s_lastAliveState = 0;
@@ -53,7 +53,7 @@ namespace {
 
 	struct CashVmaCache {
 		struct Entry { uint64_t start, end; uint32_t prot; };
-		Entry e[8];
+		Entry e[16];
 		int count;
 		void Reset() { count = 0; }
 		bool Check(uint64_t addr, uint64_t len, uint32_t needProt)
@@ -67,7 +67,7 @@ namespace {
 			// Note: PS5 direct-mapped VMAs can have isCommitted==0 while mapped+readable.
 			if (sceKernelVirtualQuery((void*)addr, 0, &info, sizeof(info)) < 0)
 				return false;
-			if (count < 8) {
+			if (count < 16) {
 				e[count++] = { (uint64_t)info.start, (uint64_t)info.end, (uint32_t)info.protection };
 			}
 			return ((uint32_t)info.protection & needProt) == needProt &&
@@ -77,9 +77,13 @@ namespace {
 		bool Write(uint64_t addr, uint64_t len) { return Check(addr, len, SCE_KERNEL_PROT_CPU_WRITE); }
 	};
 
-	bool GetPlayerInventoryRoot(uint8_t* ped, CashVmaCache* vc, uint8_t** outRoot, uint32_t* outActiveChar)
+	struct CashBfsItem { uint8_t* node; uint8_t depth; };
+	CashBfsItem s_cashQueue[512];
+
+	bool GetPlayerInventoryRoot(uint8_t* ped, CashVmaCache* vc, uint8_t** outRoot, uint8_t** outInv, uint32_t* outActiveChar)
 	{
 		if (outRoot) *outRoot = nullptr;
+		if (outInv) *outInv = nullptr;
 		if (outActiveChar) *outActiveChar = 0;
 		if (!ped) return false;
 		uint32_t h = HandleOf(ped);
@@ -94,64 +98,78 @@ namespace {
 		uint8_t* rootStack = *(uint8_t**)(invInner + 0x70);
 		if (!rootStack || !vc->Read((uint64_t)rootStack, 0x50)) return false;
 		if (outRoot) *outRoot = rootStack;
+		if (outInv) *outInv = inv;
 		if (outActiveChar) *outActiveChar = activeChar;
 		return true;
 	}
 
-	uint8_t* FindNodeByLoc(uint8_t* stack, CashVmaCache* vc, uint32_t targetLoc, int depth, int* budget)
+	uint8_t* FindDirectChildByLoc(uint8_t* parent, CashVmaCache* vc, uint32_t targetLoc)
 	{
-		if (!stack || !targetLoc || targetLoc == LocNone || depth > 3 || *budget <= 0) return nullptr;
-		if (!vc->Read((uint64_t)stack, 0x50)) return nullptr;
-		(*budget)--;
-		if (*(const uint32_t*)(stack + 0x40) == targetLoc) return stack;
-		uint8_t** children = *(uint8_t***)(stack + 0x08);
-		uint16_t cnt = *(const uint16_t*)(stack + 0x10);
+		if (!parent || !targetLoc || targetLoc == LocNone) return nullptr;
+		if (!vc->Read((uint64_t)parent, 0x50)) return nullptr;
+		uint8_t** children = *(uint8_t***)(parent + 0x08);
+		uint16_t cnt = *(const uint16_t*)(parent + 0x10);
 		if (!children || cnt == 0 || cnt > 256 || !vc->Read((uint64_t)children, (uint64_t)cnt * 8u)) return nullptr;
-		for (uint16_t i = 0; i < cnt && *budget > 0; i++) {
-			uint8_t* found = FindNodeByLoc(children[i], vc, targetLoc, depth + 1, budget);
-			if (found) return found;
-		}
-		return nullptr;
-	}
-
-	uint8_t* FindCashStackRec(uint8_t* stack, CashVmaCache* vc, int depth, int* budget, bool requireWalletLoc)
-	{
-		if (!stack || depth > 6 || *budget <= 0) return nullptr;
-		if (!vc->Read((uint64_t)stack, 0x50)) return nullptr;
-		(*budget)--;
-		uint8_t* idef = *(uint8_t**)(stack + 0x38);
-		if (idef && vc->Read((uint64_t)idef, 0x18)) {
-			if (*(const uint32_t*)(idef + 0x08) == ItemCurrencyCash) {
-				if (!requireWalletLoc || *(const uint32_t*)(stack + 0x40) == LocWallet) return stack;
+		for (uint16_t i = 0; i < cnt; i++) {
+			uint8_t* ch = children[i];
+			if (ch && vc->Read((uint64_t)ch, 0x50) && *(const uint32_t*)(ch + 0x40) == targetLoc) {
+				return ch;
 			}
 		}
-		uint8_t** children = *(uint8_t***)(stack + 0x08);
-		uint16_t cnt = *(const uint16_t*)(stack + 0x10);
-		if (!children || cnt == 0 || cnt > 256 || !vc->Read((uint64_t)children, (uint64_t)cnt * 8u)) return nullptr;
-		for (uint16_t i = 0; i < cnt && *budget > 0; i++) {
-			uint8_t* found = FindCashStackRec(children[i], vc, depth + 1, budget, requireWalletLoc);
-			if (found) return found;
+		return nullptr;
+	}
+
+	// Breadth-first search skips massive (>256-child) wardrobe containers so budget is never exhausted.
+	uint8_t* FindCashStackBfs(uint8_t* start, CashVmaCache* vc, bool requireWalletLoc)
+	{
+		if (!start) return nullptr;
+		int qHead = 0, qTail = 0;
+		s_cashQueue[qTail++] = { start, 0 };
+		while (qHead < qTail) {
+			CashBfsItem cur = s_cashQueue[qHead++];
+			uint8_t* stack = cur.node;
+			if (!stack || cur.depth > 5 || !vc->Read((uint64_t)stack, 0x50)) continue;
+			uint8_t* idef = *(uint8_t**)(stack + 0x38);
+			if (idef && vc->Read((uint64_t)idef, 0x18)) {
+				if (*(const uint32_t*)(idef + 0x08) == ItemCurrencyCash) {
+					if (!requireWalletLoc || *(const uint32_t*)(stack + 0x40) == LocWallet) {
+						return stack;
+					}
+				}
+			}
+			if (cur.depth >= 5) continue;
+			uint8_t** children = *(uint8_t***)(stack + 0x08);
+			uint16_t cnt = *(const uint16_t*)(stack + 0x10);
+			if (!children || cnt == 0 || cnt > 256 || !vc->Read((uint64_t)children, (uint64_t)cnt * 8u)) continue;
+			for (uint16_t i = 0; i < cnt && qTail < 512; i++) {
+				if (children[i]) s_cashQueue[qTail++] = { children[i], (uint8_t)(cur.depth + 1) };
+			}
 		}
 		return nullptr;
 	}
 
-	uint8_t* FindActiveCashStack(uint8_t* ped, CashVmaCache* vc)
+	uint8_t* FindActiveCashStack(uint8_t* ped, CashVmaCache* vc, uint8_t** outInv)
 	{
 		uint8_t* root = nullptr;
+		uint8_t* inv = nullptr;
 		uint32_t activeChar = 0;
-		if (!GetPlayerInventoryRoot(ped, vc, &root, &activeChar)) return nullptr;
-		int budget = 128;
-		uint8_t* charNode = FindNodeByLoc(root, vc, activeChar, 0, &budget);
+		if (!GetPlayerInventoryRoot(ped, vc, &root, &inv, &activeChar)) return nullptr;
+		if (outInv) *outInv = inv;
+
+		uint8_t* charNode = FindDirectChildByLoc(root, vc, activeChar);
+		// 1. Active character's dedicated wallet slot (LocWallet)
 		if (charNode) {
-			budget = 512;
-			uint8_t* s = FindCashStackRec(charNode, vc, 0, &budget, false);
+			uint8_t* s = FindCashStackBfs(charNode, vc, true);
 			if (s) return s;
 		}
-		budget = 512;
-		uint8_t* w = FindCashStackRec(root, vc, 0, &budget, true);
-		if (w) return w;
-		budget = 512;
-		return FindCashStackRec(root, vc, 0, &budget, false);
+		// 2. Any protagonist's dedicated wallet slot (LocWallet) across the inventory root
+		if (uint8_t* w = FindCashStackBfs(root, vc, true)) return w;
+		// 3. Fallback: any currency stack under active character or root
+		if (charNode) {
+			uint8_t* s = FindCashStackBfs(charNode, vc, false);
+			if (s) return s;
+		}
+		return FindCashStackBfs(root, vc, false);
 	}
 }
 
@@ -373,23 +391,29 @@ void ApplyCashAction(uint8_t* ped, bool resetZero, int64_t delta)
 {
 	CashVmaCache vc;
 	vc.Reset();
-	uint8_t* stack = FindActiveCashStack(ped, &vc);
+	uint8_t* inv = nullptr;
+	uint8_t* stack = FindActiveCashStack(ped, &vc, &inv);
 	if (!stack || !vc.Write((uint64_t)(stack + 0x18), 8)) {
 		Log("cash: wallet stack not found (ped=%p)", ped);
 		PublishActionEvent("Cash", "Wallet not ready - enter free roam", Menu::ICON_CASH_OFF, true);
 		return;
 	}
+	int64_t hudBefore = inv ? Fn<GetInvCount_t>(GetInvItemCount)(inv, ItemCurrencyCash, GroupCurrencyCash) : -1;
 	int64_t cur = *(int64_t*)(stack + 0x18);
 	int64_t next = resetZero ? 0 : (cur + delta);
 	if (next < 0) next = 0;
 	if (next > 999999999ll) next = 999999999ll;
 	*(int64_t*)(stack + 0x18) = next;
+	int64_t hudAfter = inv ? Fn<GetInvCount_t>(GetInvItemCount)(inv, ItemCurrencyCash, GroupCurrencyCash) : next;
 
 	char fmt[32], sub[64];
-	FormatCash(next, fmt, sizeof(fmt));
+	FormatCash(hudAfter >= 0 ? hudAfter : next, fmt, sizeof(fmt));
 	snprintf(sub, sizeof(sub), resetZero ? "Reset to %s" : "Now %s", fmt);
 	PublishActionEvent("Cash", sub, resetZero ? Menu::ICON_CASH_OFF : Menu::ICON_CASH);
-	Log("cash: %lld -> %lld (stack=%p)", (long long)cur, (long long)next, stack);
+	Log("cash: stack=%p loc=0x%08x %lld -> %lld (hud %lld -> %lld)",
+		stack, *(const uint32_t*)(stack + 0x40),
+		(long long)cur, (long long)next,
+		(long long)hudBefore, (long long)hudAfter);
 }
 
 void ApplyMaxStats()
@@ -503,12 +527,12 @@ void SpawnPlayerClone(uint8_t* ped)
 
 void TickGodMode(uint8_t* ped, uint64_t now)
 {
+	(void)now;
 	bool wantGod = g_godMode.load();
 	if (wantGod && !s_godApplied) {
 		Fn<SetFlag_t>(SetEntityFlag)(ped, 0x21C, 1);
-		Fn<Void_t>(CheatHealRepair)();
+		Fn<Handle_t>(HealthRestore)(HandleOf(ped));
 		s_godApplied = true;
-		s_lastGodHealMs = now;
 	} else if (!wantGod && s_godApplied) {
 		Fn<SetFlag_t>(SetEntityFlag)(ped, 0x21C, 0);
 		s_godApplied = false;
@@ -516,12 +540,9 @@ void TickGodMode(uint8_t* ped, uint64_t now)
 
 	if (!wantGod) return;
 
+	// Ped-only invulnerability: never call CheatHealRepair() here so God Mode doesn't touch vehicles.
 	uint32_t ph = HandleOf(ped);
 	Fn<Handle_t>(HealthRestore)(ph);
-	if (now - s_lastGodHealMs >= 2000) {
-		s_lastGodHealMs = now;
-		Fn<Void_t>(CheatHealRepair)();
-	}
 
 	uint8_t* dmg = Fn<GetComp_t>(GetPedDamage)(ph);
 	if (dmg && Readable((uint64_t)(dmg + 0x20), 8)) {
