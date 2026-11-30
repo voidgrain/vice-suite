@@ -15,7 +15,6 @@ namespace {
 		const bool locked = Off();
 		const Engine::Status st = Engine::GetStatus();
 
-		Menu::Section("BOOKMARKS");
 		for (int i = 0; i < PinStore::kMaxSavedLocs; i++) {
 			char label[24], badge[24], toastTitle[28];
 			snprintf(label, sizeof(label), "Slot %d", i + 1);
@@ -31,42 +30,30 @@ namespace {
 				} else {
 					snprintf(badge, sizeof(badge), "%d m", (int)dist);
 				}
-				if (Menu::Action(label, locked, Menu::ICON_PIN, nullptr,
-					"Press Cross to warp straight back to this bookmarked spot.", false, Menu::BTN_NONE, badge)) {
+				Menu::SlotResult act = Menu::SlotAction(label, true, locked, Menu::ICON_PIN, badge,
+					"Cross to warp, Triangle to overwrite, Square to clear.");
+				if (act == Menu::SLOT_CROSS) {
 					Engine::QueueTeleport(loc.x, loc.y, loc.z);
 					snprintf(toastTitle, sizeof(toastTitle), "Slot %d", i + 1);
 					Overlay::ShowToast(toastTitle, "Warped to saved spot", Menu::ICON_COMPASS);
+				} else if (act == Menu::SLOT_TRIANGLE) {
+					PinStore::SetSavedLocation(i, st.posXf, st.posYf, st.posZf);
+					snprintf(toastTitle, sizeof(toastTitle), "Slot %d saved", i + 1);
+					Overlay::ShowToast(toastTitle, "Coordinates updated", Menu::ICON_PIN, true);
+				} else if (act == Menu::SLOT_SQUARE) {
+					PinStore::ClearSavedLocation(i);
+					snprintf(toastTitle, sizeof(toastTitle), "Slot %d cleared", i + 1);
+					Overlay::ShowToast(toastTitle, "Bookmark removed", Menu::ICON_BOOKMARK);
 				}
 			} else {
-				if (Menu::Action(label, locked, Menu::ICON_BOOKMARK, nullptr,
-					"Empty slot. Press Cross to bookmark your current coordinates.", false, Menu::BTN_NONE, "Empty")) {
+				Menu::SlotResult act = Menu::SlotAction(label, false, locked, Menu::ICON_BOOKMARK, "Empty",
+					"Empty slot. Press Cross to bookmark your current coordinates.");
+				if (act == Menu::SLOT_CROSS || act == Menu::SLOT_TRIANGLE) {
 					PinStore::SetSavedLocation(i, st.posXf, st.posYf, st.posZf);
 					snprintf(toastTitle, sizeof(toastTitle), "Slot %d saved", i + 1);
 					Overlay::ShowToast(toastTitle, "Ready for instant warp", Menu::ICON_PIN, true);
 				}
 			}
-		}
-
-		static const char* const kSlotLabels[PinStore::kMaxSavedLocs] = {
-			"Slot 1", "Slot 2", "Slot 3", "Slot 4", "Slot 5"
-		};
-		Menu::Section("MANAGE SLOTS");
-		Menu::Choice("Target slot", &g_st.locSlot, kSlotLabels, PinStore::kMaxSavedLocs, false, Menu::ICON_SLIDERS,
-			"Pick which bookmark slot to overwrite or clear below.");
-		if (Menu::Action("Overwrite target slot", locked, Menu::ICON_PIN, nullptr,
-			"Replaces the target slot with your current coordinates.")) {
-			PinStore::SetSavedLocation(g_st.locSlot, st.posXf, st.posYf, st.posZf);
-			char toastTitle[28];
-			snprintf(toastTitle, sizeof(toastTitle), "Slot %d saved", g_st.locSlot + 1);
-			Overlay::ShowToast(toastTitle, "Coordinates updated", Menu::ICON_PIN, true);
-		}
-		bool hasTarget = PinStore::GetSavedLocation(g_st.locSlot, nullptr);
-		if (Menu::Action("Clear target slot", !hasTarget, Menu::ICON_MINUS, nullptr,
-			hasTarget ? "Erases the saved coordinates in the target slot." : "Selected slot is already empty.")) {
-			PinStore::ClearSavedLocation(g_st.locSlot);
-			char toastTitle[28];
-			snprintf(toastTitle, sizeof(toastTitle), "Slot %d cleared", g_st.locSlot + 1);
-			Overlay::ShowToast(toastTitle, "Bookmark removed", Menu::ICON_BOOKMARK);
 		}
 	}
 
@@ -113,7 +100,8 @@ bool RenderWorldVisualCheat(const char* key)
 	}
 	if (strcmp(key, "tp_last") == 0) {
 		if (Menu::Action("Teleport to last spawned", locked || !engSt.hasLastSpawn, Menu::ICON_SUPERCAR, "tp_last",
-			engSt.hasLastSpawn ? "Warps you right beside your last spawned vehicle." : "Spawn a vehicle first to warp back to it.")) {
+			engSt.hasLastSpawn ? "Warps you right beside your last spawned vehicle." : "Spawn a vehicle first to warp back to it.",
+			false, Menu::BTN_NONE, (!locked && !engSt.hasLastSpawn) ? "Spawn first" : nullptr)) {
 			Engine::Queue(Op::TeleportLastSpawn);
 			Overlay::ShowToast("Teleport", "Moved to spawned ride", Menu::ICON_SUPERCAR);
 		}
@@ -139,7 +127,8 @@ bool RenderWorldVisualCheat(const char* key)
 		PinStore::SavedLocation loc;
 		bool has = PinStore::GetSavedLocation(0, &loc);
 		if (Menu::Action("Warp to Slot 1", locked || !has, Menu::ICON_COMPASS, "tp_spot",
-			has ? "Teleports straight back to persistent Slot 1." : "Save a location to Slot 1 first.")) {
+			has ? "Teleports straight back to persistent Slot 1." : "Save a location to Slot 1 first.",
+			false, Menu::BTN_NONE, (!locked && !has) ? "Empty" : nullptr)) {
 			Engine::QueueTeleport(loc.x, loc.y, loc.z);
 			Overlay::ShowToast("Slot 1", "Warped to saved spot", Menu::ICON_COMPASS);
 		}
@@ -281,6 +270,25 @@ void WorldPage()
 void SettingsPage()
 {
 	static const char* const kSpeedoLabels[3] = { "Off", "km/h", "mph" };
+
+	char actBadge[20];
+	int actCnt = CountActiveCheats();
+	if (actCnt > 0) snprintf(actBadge, sizeof(actBadge), "%d active", actCnt);
+	else snprintf(actBadge, sizeof(actBadge), "None active");
+
+	Menu::Section("SESSION");
+	if (Menu::Action("Disable all active cheats", actCnt == 0, Menu::ICON_POWER_OFF, nullptr,
+		actCnt > 0 ? "Turns off every active gameplay cheat cleanly before missions." : "No gameplay cheats are currently active.",
+		false, Menu::BTN_NONE, actBadge)) {
+		int turnedOff = DisableAllActiveCheats();
+		if (turnedOff > 0) {
+			char sub[48];
+			snprintf(sub, sizeof(sub), "Turned off %d active cheat%s", turnedOff, turnedOff == 1 ? "" : "s");
+			Overlay::ShowToast("Session clean", sub, Menu::ICON_POWER_OFF);
+		} else {
+			Overlay::ShowToast("Patch skipped", "ps5debug busy, try again", Menu::ICON_POWER_OFF);
+		}
+	}
 
 	char visBadge[16];
 	int visCnt = CountActiveVisuals();

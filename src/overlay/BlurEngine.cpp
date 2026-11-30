@@ -222,9 +222,9 @@ bool CaptureSmoothBg(uint64_t buffer, uint64_t nowMs)
 		g_panelBlur, kBlurW, kBlurH, nowMs);
 }
 
-bool CaptureToastBg(uint64_t buffer, uint64_t nowMs)
+bool CaptureToastBg(uint64_t buffer, uint64_t nowMs, uint32_t toastY)
 {
-	return CaptureSmoothBgState(buffer, kToastX, kToastY, kToastW, (int)kToastH - 8,
+	return CaptureSmoothBgState(buffer, kToastX, toastY, kToastW, (int)kToastH - 8,
 		g_toastBlur, kToastBlurW, kToastBlurH, nowMs);
 }
 
@@ -239,9 +239,9 @@ bool BufferHasSentinel(uint64_t buffer, uint32_t expect)
 	return BufferHasSentinelAt(buffer, kX, kY, kSentX, kSentY, expect);
 }
 
-bool BufferHasToastSentinel(uint64_t buffer, uint32_t expect)
+bool BufferHasToastSentinel(uint64_t buffer, uint32_t expect, uint32_t toastY)
 {
-	return BufferHasSentinelAt(buffer, kToastX, kToastY, kToastSentX, kToastSentY, expect);
+	return BufferHasSentinelAt(buffer, kToastX, toastY, kToastSentX, kToastSentY, expect);
 }
 
 bool BufferHasSpeedoSentinel(uint64_t buffer, uint32_t expect)

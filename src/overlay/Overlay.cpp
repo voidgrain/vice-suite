@@ -21,6 +21,7 @@ namespace Detail {
 
 	uint32_t g_tileOffs[kMaxBlockCount];
 	uint32_t g_toastTileOffs[kToastBlocks];
+	uint32_t g_toastStackedTileOffs[kToastBlocks];
 	uint32_t g_speedoTileOffs[kSpeedoBlocks];
 	uint32_t* g_fgCache = nullptr;
 	uint32_t* g_toastCache = nullptr;
@@ -30,8 +31,11 @@ namespace Detail {
 	uint8_t g_cornerRim[kCornerR * kCornerR];
 
 	bool     g_cacheValid = false;
+	bool     g_closing = false;
+	uint64_t g_closeStartMs = 0;
 	uint32_t g_sentinelPx[2] = {};
 	uint32_t g_toastSentPx[2] = {};
+	uint32_t g_toastSentY[2] = { kToastY, kToastY };
 	uint32_t g_speedoSentPx[2] = {};
 	uint64_t g_toastDrawSeq[2] = {};
 	uint32_t g_toastDrawRev[2] = {};
@@ -162,9 +166,12 @@ namespace {
 		for (uint32_t by = 0; by < kMaxBlockRows; by++)
 			for (uint32_t bx = 0; bx < kBlockCols; bx++)
 				g_tileOffs[by * kBlockCols + bx] = (uint32_t)TiledOffset(kX + bx * 4u, kY + by * 8u);
-		for (uint32_t by = 0; by < kToastRows; by++)
-			for (uint32_t bx = 0; bx < kToastCols; bx++)
+		for (uint32_t by = 0; by < kToastRows; by++) {
+			for (uint32_t bx = 0; bx < kToastCols; bx++) {
 				g_toastTileOffs[by * kToastCols + bx] = (uint32_t)TiledOffset(kToastX + bx * 4u, kToastY + by * 8u);
+				g_toastStackedTileOffs[by * kToastCols + bx] = (uint32_t)TiledOffset(kToastX + bx * 4u, kToastStackedY + by * 8u);
+			}
+		}
 		for (uint32_t by = 0; by < kSpeedoRows; by++)
 			for (uint32_t bx = 0; bx < kSpeedoCols; bx++)
 				g_speedoTileOffs[by * kSpeedoCols + bx] = (uint32_t)TiledOffset(kSpeedoX + bx * 4u, kSpeedoY + by * 8u);
@@ -209,12 +216,8 @@ void Poll()
 
 	int speedoMode = PinStore::GetSpeedoMode();
 	Engine::Status engSt = Engine::GetStatus();
-	bool wantSpeedo = (speedoMode > 0 && engSt.inVeh && !toastLive);
-	if (toastLive) {
-		s_speedoAlpha = 0;
-		g_speedoBlur.Reset();
-		s_speedoAlphaMs = now;
-	} else {
+	bool wantSpeedo = (speedoMode > 0 && engSt.inVeh);
+	{
 		uint64_t dt = (s_speedoAlphaMs > 0 && now > s_speedoAlphaMs) ? (now - s_speedoAlphaMs) : 16u;
 		if (dt > 100u) dt = 100u;
 		s_speedoAlphaMs = now;
@@ -231,12 +234,20 @@ void Poll()
 			}
 		}
 	}
-	bool speedoLive = (s_speedoAlpha > 0 && !toastLive);
+	bool speedoLive = (s_speedoAlpha > 0);
 	int rawKmh = engSt.speedKmh < 0 ? 0 : (engSt.speedKmh > 999 ? 999 : engSt.speedKmh);
 	int dispSpd = (speedoMode == 2) ? ((rawKmh * 621 + 500) / 1000) : rawKmh;
 	if (dispSpd > 999) dispSpd = 999;
 
-	if (!g_snap.open && !toastLive && !speedoLive) return;
+	if (g_closing && (now >= g_closeStartMs + kPanelFadeOutMs)) {
+		g_closing = false;
+		g_openStartMs = 0;
+		g_panelBlur.Reset();
+		g_cacheValid = false;
+	}
+	bool panelLive = g_snap.open || g_closing;
+
+	if (!panelLive && !toastLive && !speedoLive) return;
 
 	if (s_activeHandle < 0) s_activeHandle = s_handle.load();
 	SceVideoOutFlipStatus st;
@@ -245,9 +256,9 @@ void Poll()
 		s_lastFlip = (int64_t)st.count;
 		int cur = st.currentBuffer;
 		if (cur >= 0 && cur < 2 && g_writable[cur]) {
-			if (g_snap.open) DrawPanel(g_buffers[cur], cur, true, now, (uint64_t)st.count);
-			if (toastLive) DrawToast(g_buffers[cur], cur, now, true);
-			else if (speedoLive) DrawSpeedo(g_buffers[cur], cur, now, (uint32_t)s_speedoAlpha, dispSpd, rawKmh, speedoMode, true);
+			if (panelLive) DrawPanel(g_buffers[cur], cur, true, now, (uint64_t)st.count);
+			if (toastLive) DrawToast(g_buffers[cur], cur, now, true, speedoLive);
+			if (speedoLive) DrawSpeedo(g_buffers[cur], cur, now, (uint32_t)s_speedoAlpha, dispSpd, rawKmh, speedoMode, true);
 			_mm_sfence();
 		}
 		return;
@@ -275,7 +286,7 @@ void Poll()
 		if (!g_writable[idx]) continue;
 		bool bufBlurOk = (k == 0) || backBufReadyForBlur;
 		bool canBlurHere = allowBlur && (bufBlurOk || !g_panelBlur.captured);
-		if (g_snap.open) {
+		if (panelLive) {
 			if (DrawPanel(g_buffers[idx], idx, canBlurHere, now, fseq)) {
 				s_lastBlurMs = now;
 				allowBlur = false;
@@ -283,13 +294,14 @@ void Poll()
 		}
 		if (toastLive && (fseq != g_toastDrawSeq[idx] || g_toast.rev != g_toastDrawRev[idx])) {
 			bool canToastBlurHere = allowToastBlur && (bufBlurOk || !g_toastBlur.captured);
-			if (DrawToast(g_buffers[idx], idx, now, canToastBlurHere)) {
+			if (DrawToast(g_buffers[idx], idx, now, canToastBlurHere, speedoLive)) {
 				s_lastToastBlurMs = now;
 				allowToastBlur = false;
 			}
 			g_toastDrawSeq[idx] = fseq;
 			g_toastDrawRev[idx] = g_toast.rev;
-		} else if (speedoLive && fseq != g_speedoDrawSeq[idx]) {
+		}
+		if (speedoLive && fseq != g_speedoDrawSeq[idx]) {
 			bool canSpeedoBlurHere = allowSpeedoBlur && (bufBlurOk || !g_speedoBlur.captured);
 			if (DrawSpeedo(g_buffers[idx], idx, now, (uint32_t)s_speedoAlpha, dispSpd, rawKmh, speedoMode, canSpeedoBlurHere)) {
 				s_lastSpeedoBlurMs = now;

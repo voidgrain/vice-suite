@@ -1,5 +1,6 @@
 #include "overlay/OverlayInternal.h"
 #include "overlay/UiAssets.h"
+#include <emmintrin.h>
 
 namespace Overlay {
 namespace Detail {
@@ -325,10 +326,31 @@ bool CompositePremulOverLive(uint32_t* dst32, const uint32_t* fg32, const volati
 	return true;
 }
 
+namespace {
+	uint8_t s_cornerShadow[kCornerR * kCornerR];
+
+	uint32_t Isqrt32(uint32_t v)
+	{
+		uint32_t r = 0, bit = 1u << 30;
+		while (bit > v) bit >>= 2;
+		while (bit != 0) {
+			if (v >= r + bit) {
+				v -= r + bit;
+				r = (r >> 1) + bit;
+			} else {
+				r >>= 1;
+			}
+			bit >>= 2;
+		}
+		return r;
+	}
+}
+
 void BlendCornerBlockBuf(uint32_t* group, const volatile uint32_t* cur,
-	uint32_t bx, uint32_t by, uint32_t cardW, uint32_t cardH)
+	uint32_t bx, uint32_t by, uint32_t cardW, uint32_t cardH, uint32_t fade255, bool drawShadow)
 {
 	const uint32_t rimWhite = PackFbRgb(255, 255, 255);
+	const uint32_t shadowDark = PackFbRgb(6, 5, 10);
 	uint32_t x0 = bx * 4u, y0 = by * 8u;
 	for (uint32_t j = 0; j < 8; j++) {
 		uint32_t py = y0 + j;
@@ -340,17 +362,87 @@ void BlendCornerBlockBuf(uint32_t* group, const volatile uint32_t* cur,
 			if (cx >= kCornerR) continue;
 			uint32_t idx = j * 4u + dx;
 			uint8_t cov = g_cornerCov[cy * kCornerR + cx];
+			uint32_t bg = cur[idx];
+			if (drawShadow && cov < 255) {
+				uint8_t sa = s_cornerShadow[cy * kCornerR + cx];
+				if (sa && fade255 < 255u) sa = (uint8_t)((sa * fade255 + 127u) / 255u);
+				if (sa) bg = BlendFbPx(bg, shadowDark, sa);
+			}
 			if (cov == 0) {
-				group[idx] = cur[idx];
+				group[idx] = bg;
 			} else {
 				uint32_t card = group[idx];
 				uint8_t rim = g_cornerRim[cy * kCornerR + cx];
 				if (rim) card = BlendFbPx(card, rimWhite, rim);
-				if (cov < 255) card = BlendFbPx(cur[idx], card, cov);
-				group[idx] = card;
+				uint8_t effA = (fade255 < 255u) ? (uint8_t)((cov * fade255 + 127u) / 255u) : cov;
+				group[idx] = (effA < 255u) ? BlendFbPx(bg, card, effA) : card;
 			}
 		}
 	}
+}
+
+void DrawOuterDropShadow(uint64_t buffer, uint32_t rx, uint32_t ry, uint32_t rw, uint32_t rh, uint32_t fade255)
+{
+	if (fade255 == 0) return;
+	const uint32_t pad = kShadowR;
+	if (rx < pad || ry < pad || rx + rw + pad > 3840u || ry + rh + pad > 2160u) return;
+
+	uint8_t* dst = (uint8_t*)buffer;
+	const uint32_t shadowDark = PackFbRgb(6, 5, 10);
+	const int32_t rad8 = (int32_t)kCornerR * 8;
+	const int32_t maxD8 = (int32_t)pad * 8;
+	const int32_t inL8 = (int32_t)rx * 8 + rad8;
+	const int32_t inR8 = (int32_t)(rx + rw) * 8 - rad8;
+	const int32_t inT8 = (int32_t)ry * 8 + rad8;
+	const int32_t inB8 = (int32_t)(ry + rh) * 8 - rad8;
+
+	auto drawStrip = [&](uint32_t xStart, uint32_t xEnd, uint32_t yStart, uint32_t yEnd) {
+		uint32_t group[32];
+		for (uint32_t y = yStart; y < yEnd; y += 8u) {
+			for (uint32_t x = xStart; x < xEnd; x += 4u) {
+				uint8_t* blkPtr = dst + TiledOffset(x, y);
+				const volatile uint32_t* cur = (const volatile uint32_t*)blkPtr;
+				bool any = false;
+				for (uint32_t j = 0; j < 8u; j++) {
+					int32_t py8 = (int32_t)(y + j) * 8 + 4;
+					int32_t qy8 = (py8 < inT8) ? (inT8 - py8) : (py8 > inB8 ? (py8 - inB8) : 0);
+					for (uint32_t dx = 0; dx < 4u; dx++) {
+						int32_t px8 = (int32_t)(x + dx) * 8 + 4;
+						int32_t qx8 = (px8 < inL8) ? (inL8 - px8) : (px8 > inR8 ? (px8 - inR8) : 0);
+						uint32_t idx = j * 4u + dx;
+						int32_t dist8;
+						if (qx8 > 0 && qy8 > 0) {
+							uint32_t d8 = Isqrt32((uint32_t)(qx8 * qx8 + qy8 * qy8));
+							dist8 = (int32_t)d8 - rad8;
+						} else {
+							dist8 = (qx8 > qy8 ? qx8 : qy8) - rad8;
+						}
+						if (dist8 >= 0 && dist8 < maxD8) {
+							uint32_t u = (uint32_t)(maxD8 - dist8) * 255u / (uint32_t)maxD8;
+							uint32_t a = (((u * u) / 255u) * 50u) / 255u;
+							if (fade255 < 255u) a = (a * fade255 + 127u) / 255u;
+							if (a > 0u) {
+								group[idx] = BlendFbPx(cur[idx], shadowDark, (uint8_t)a);
+								any = true;
+								continue;
+							}
+						}
+						group[idx] = cur[idx];
+					}
+				}
+				if (any) {
+					__m128i* d = (__m128i*)blkPtr;
+					const __m128i* src = (const __m128i*)group;
+					for (int k = 0; k < 8; k++) _mm_stream_si128(d + k, _mm_loadu_si128(src + k));
+				}
+			}
+		}
+	};
+
+	drawStrip(rx - pad, rx + rw + pad, ry - pad, ry);
+	drawStrip(rx - pad, rx + rw + pad, ry + rh, ry + rh + pad);
+	drawStrip(rx - pad, rx, ry, ry + rh);
+	drawStrip(rx + rw, rx + rw + pad, ry, ry + rh);
 }
 
 void InitCornerMasks()
@@ -359,6 +451,7 @@ void InitCornerMasks()
 	const int32_t r = (int32_t)kCornerR * scale;
 	const int32_t r2 = r * r;
 	const int32_t rOuter2 = (r - 8) * (r - 8);
+	const int32_t maxD8 = (int32_t)kShadowR * scale;
 	for (uint32_t y = 0; y < kCornerR; y++) {
 		for (uint32_t x = 0; x < kCornerR; x++) {
 			uint32_t covHits = 0, rimSum = 0;
@@ -375,6 +468,17 @@ void InitCornerMasks()
 			}
 			g_cornerCov[y * kCornerR + x] = (uint8_t)((covHits * 255u + 8u) / 16u);
 			g_cornerRim[y * kCornerR + x] = covHits ? (uint8_t)(rimSum / covHits) : 0u;
+
+			int32_t cx8 = r - ((int32_t)x * scale + 4);
+			int32_t cy8 = r - ((int32_t)y * scale + 4);
+			int32_t d8 = (int32_t)Isqrt32((uint32_t)(cx8 * cx8 + cy8 * cy8)) - r;
+			if (d8 < 0) d8 = 0;
+			if (d8 < maxD8) {
+				uint32_t u = (uint32_t)(maxD8 - d8) * 255u / (uint32_t)maxD8;
+				s_cornerShadow[y * kCornerR + x] = (uint8_t)((((u * u) / 255u) * 50u) / 255u);
+			} else {
+				s_cornerShadow[y * kCornerR + x] = 0u;
+			}
 		}
 	}
 }

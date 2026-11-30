@@ -1550,7 +1550,7 @@ static void DrawIcon(CGContextRef ctx, int iconId, bool solid, int sz) {
     }
 }
 
-// Solid PlayStation prompt circle with dark cutout inner symbol (0=Cross, 1=Circle, 2=Square, 3=L3, 4=R3)
+// Solid PlayStation prompt circle with dark cutout inner symbol (0=Cross, 1=Circle, 2=Square, 3=L3, 4=R3, 5=Triangle)
 static void DrawPsButton(CGContextRef ctx, int which, int sz) {
     CGFloat s = sz / 20.0;
     CGContextSetGrayFillColor(ctx, 1.0, 1.0);
@@ -1568,6 +1568,15 @@ static void DrawPsButton(CGContextRef ctx, int which, int sz) {
         CGContextStrokeEllipseInRect(ctx, CGRectMake(5.6 * s, 5.6 * s, 8.8 * s, 8.8 * s));
     } else if (which == 2) { // Square
         CGContextStrokeRect(ctx, CGRectMake(6.1 * s, 6.1 * s, 7.8 * s, 7.8 * s));
+    } else if (which == 5) { // Triangle
+        CGContextSetLineWidth(ctx, 1.85 * s);
+        CGContextSetLineJoin(ctx, kCGLineJoinMiter);
+        CGContextBeginPath(ctx);
+        CGContextMoveToPoint(ctx, 10.0 * s, 5.2 * s);
+        CGContextAddLineToPoint(ctx, 14.5 * s, 13.2 * s);
+        CGContextAddLineToPoint(ctx, 5.5 * s, 13.2 * s);
+        CGContextClosePath(ctx);
+        CGContextStrokePath(ctx);
     } else if (which == 3) { // L3 stick click
         CGContextSetLineWidth(ctx, 1.75 * s);
         CGContextSetLineCap(ctx, kCGLineCapRound);
@@ -1764,13 +1773,14 @@ int main(int argc, char** argv) {
         }
     }
 
-    // PlayStation circle buttons (0=Cross, 1=Circle, 2=Square), 46x46 for bottom prompts
+    // PlayStation circle buttons (0=Cross, 1=Circle, 2=Square, 3=Triangle), 46x46 for bottom prompts
     const int kBtnSz = 46;
+    const int kPromptBtnWhich[4] = { 0, 1, 2, 5 };
     std::vector<uint8_t> allBtnsPk;
-    for (int b = 0; b < 3; b++) {
+    for (int b = 0; b < 4; b++) {
         std::vector<uint8_t> g;
         CGContextRef ctx = MakeGrayCtx(kBtnSz, kBtnSz, g);
-        DrawPsButton(ctx, b, kBtnSz);
+        DrawPsButton(ctx, kPromptBtnWhich[b], kBtnSz);
         CGContextRelease(ctx);
         auto pk = Pack4(g);
         allBtnsPk.insert(allBtnsPk.end(), pk.begin(), pk.end());

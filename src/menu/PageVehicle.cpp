@@ -11,7 +11,12 @@ namespace Features {
 namespace Detail {
 
 namespace {
-	void RenderVehicleRow(int model)
+	const char* const kCatShort[VehicleCatalog::kCategoryCount] = {
+		"Super", "Sports", "Muscle", "Sedan", "SUV", "Off-Road",
+		"Bike", "Air", "Boat", "Service", "Truck"
+	};
+
+	void RenderVehicleRow(int model, bool showClass = false)
 	{
 		if (model < 0 || model >= kVehicleModelCount) return;
 		const char* id = kVehicleModels[model].id;
@@ -21,7 +26,12 @@ namespace {
 		const char* desc = g_st.replacePrevVeh
 			? "Spawns ahead of you, replacing your previous vehicle."
 			: "Spawns this vehicle right ahead of your current position.";
-		if (Menu::Action(name, Off(), Menu::ICON_NONE, key, desc, true)) {
+		const char* clsTag = nullptr;
+		if (showClass) {
+			int cat = VehicleCatalog::CategoryForModel(model);
+			if (cat >= 0 && cat < VehicleCatalog::kCategoryCount) clsTag = kCatShort[cat];
+		}
+		if (Menu::Action(name, Off(), IconForModel(model), key, desc, true, Menu::BTN_NONE, clsTag)) {
 			RequestVehicle(model);
 		}
 	}
@@ -31,7 +41,7 @@ namespace {
 		const VehicleCatalog::Category& cat = VehicleCatalog::kCategories[g_st.selectedCat];
 		if (cat.count >= 8) Menu::SetLetterNav(true);
 		for (int i = 0; i < cat.count; i++) {
-			RenderVehicleRow(VehicleCatalog::kCategoryModels[cat.offset + i]);
+			RenderVehicleRow(VehicleCatalog::kCategoryModels[cat.offset + i], false);
 		}
 	}
 
@@ -66,7 +76,7 @@ namespace {
 	{
 		Menu::SetLetterNav(true);
 		for (int i = 0; i < kVehicleModelCount; i++) {
-			RenderVehicleRow(VehicleCatalog::kAllModelsAZ[i]);
+			RenderVehicleRow(VehicleCatalog::kAllModelsAZ[i], true);
 		}
 	}
 
@@ -78,7 +88,7 @@ namespace {
 			if (key[0] == 'v' && key[1] == 'e' && key[2] == 'h' && key[3] == ':') {
 				int idx = FindVehicle(key + 4);
 				if (idx >= 0) {
-					RenderVehicleRow(idx);
+					RenderVehicleRow(idx, true);
 					shown++;
 				}
 			}
@@ -93,7 +103,7 @@ namespace {
 			return;
 		}
 		for (int i = 0; i < g_st.recentCount; i++) {
-			RenderVehicleRow(g_st.recents[i]);
+			RenderVehicleRow(g_st.recents[i], true);
 		}
 	}
 
@@ -181,9 +191,11 @@ bool RenderVehicleCheat(const char* key)
 	const Engine::Status engSt = Engine::GetStatus();
 	const bool vehLocked = locked || !engSt.inVeh;
 	const char* needVehDesc = "Get into a vehicle to use this.";
+	const char* needVehBadge = (!locked && !engSt.inVeh) ? "In car only" : nullptr;
 	if (strcmp(key, "vfix") == 0) {
 		if (Menu::Action("Repair vehicle", vehLocked, Menu::ICON_WRENCH, "vfix",
-			engSt.inVeh ? "Fixes body damage, tires, and engine immediately." : needVehDesc)) {
+			engSt.inVeh ? "Fixes body damage, tires, and engine immediately." : needVehDesc,
+			false, Menu::BTN_NONE, needVehBadge)) {
 			Engine::Queue(Op::VehFix);
 			Overlay::ShowToast("Vehicle", "Repaired to pristine", Menu::ICON_WRENCH);
 		}
@@ -191,42 +203,48 @@ bool RenderVehicleCheat(const char* key)
 	}
 	if (strcmp(key, "vflip") == 0) {
 		if (Menu::Action("Flip upright", vehLocked, Menu::ICON_FLIP, "vflip",
-			engSt.inVeh ? "Sets your overturned vehicle cleanly back on its wheels." : needVehDesc)) {
+			engSt.inVeh ? "Sets your overturned vehicle cleanly back on its wheels." : needVehDesc,
+			false, Menu::BTN_NONE, needVehBadge)) {
 			Engine::Queue(Op::VehFlip);
 		}
 		return true;
 	}
 	if (strcmp(key, "vboost") == 0) {
 		if (Menu::Action("Speed boost", vehLocked, Menu::ICON_BOLT, "vboost",
-			engSt.inVeh ? "Launches your vehicle forward using Boost power." : needVehDesc)) {
+			engSt.inVeh ? "Launches your vehicle forward using Boost power." : needVehDesc,
+			false, Menu::BTN_NONE, needVehBadge)) {
 			Engine::Queue(Op::VehBoost);
 		}
 		return true;
 	}
 	if (strcmp(key, "vjump") == 0) {
 		if (Menu::Action("Vehicle jump", vehLocked, Menu::ICON_JUMP, "vjump",
-			engSt.inVeh ? "Launches your current vehicle straight upward." : needVehDesc)) {
+			engSt.inVeh ? "Launches your current vehicle straight upward." : needVehDesc,
+			false, Menu::BTN_NONE, needVehBadge)) {
 			Engine::Queue(Op::VehJump);
 		}
 		return true;
 	}
 	if (strcmp(key, "vstop") == 0) {
 		if (Menu::Action("Instant stop", vehLocked, Menu::ICON_STOP, "vstop",
-			engSt.inVeh ? "Zeroes your current vehicle velocity immediately." : needVehDesc)) {
+			engSt.inVeh ? "Zeroes your current vehicle velocity immediately." : needVehDesc,
+			false, Menu::BTN_NONE, needVehBadge)) {
 			Engine::Queue(Op::VehStop);
 		}
 		return true;
 	}
 	if (strcmp(key, "eng_on") == 0) {
 		if (Menu::Action("Engine on", vehLocked, Menu::ICON_POWER, "eng_on",
-			engSt.inVeh ? "Starts and keeps your current vehicle engine running." : needVehDesc)) {
+			engSt.inVeh ? "Starts and keeps your current vehicle engine running." : needVehDesc,
+			false, Menu::BTN_NONE, needVehBadge)) {
 			Engine::Queue(Op::VehEngineOn);
 		}
 		return true;
 	}
 	if (strcmp(key, "eng_off") == 0) {
 		if (Menu::Action("Engine off", vehLocked, Menu::ICON_POWER_OFF, "eng_off",
-			engSt.inVeh ? "Cuts ignition on your current vehicle immediately." : needVehDesc)) {
+			engSt.inVeh ? "Cuts ignition on your current vehicle immediately." : needVehDesc,
+			false, Menu::BTN_NONE, needVehBadge)) {
 			Engine::Queue(Op::VehEngineOff);
 		}
 		return true;
@@ -236,8 +254,10 @@ bool RenderVehicleCheat(const char* key)
 		if (idx >= 0) {
 			char label[56];
 			snprintf(label, sizeof(label), "Spawn: %s", kVehicleModels[idx].name);
-			if (Menu::Action(label, locked, Menu::ICON_CAR, key,
-				"Spawns your pinned vehicle right ahead of you.", true)) {
+			int cat = VehicleCatalog::CategoryForModel(idx);
+			const char* clsTag = (cat >= 0 && cat < VehicleCatalog::kCategoryCount) ? kCatShort[cat] : nullptr;
+			if (Menu::Action(label, locked, IconForModel(idx), key,
+				"Spawns your pinned vehicle right ahead of you.", true, Menu::BTN_NONE, clsTag)) {
 				RequestVehicle(idx);
 			}
 			return true;

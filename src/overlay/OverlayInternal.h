@@ -35,14 +35,17 @@ constexpr uint32_t kTabBarH     = 104;
 constexpr uint32_t kAzBarH      = 72;
 constexpr uint32_t kSecH        = 62;
 constexpr uint32_t kRowH        = 98;
-constexpr uint32_t kMaxBodyH    = 640;
-constexpr uint32_t kMaxBodyAzH  = 544;
+constexpr uint32_t kContentPadY = 20;
+constexpr uint32_t kScrollFadeH = 96;
+constexpr uint32_t kMaxBodyH    = 736; // 168+104+736+104 = 1112 (fits 7 Vehicle rows without scroll)
+constexpr uint32_t kMaxBodyAzH  = 664; // 168+104+72+664+104 = 1112
 constexpr uint32_t kDescH       = 104;
 constexpr uint32_t kPromptZoneH = 88;
 constexpr uint32_t kMaxCardH    = 1120;
 constexpr uint32_t kMaxH        = kMaxCardH + kPromptZoneH; // 1208
+constexpr uint32_t kShadowR     = 16;
 
-constexpr int kMaxVis  = 12;
+constexpr int kMaxVis  = 16;
 constexpr int kMaxTabs = 8;
 constexpr int kPadL    = 52;
 constexpr int kPadR    = 52;
@@ -64,7 +67,8 @@ constexpr uint32_t kToastR        = kCornerR;
 constexpr uint32_t kToastCols     = kToastW / 4;
 constexpr uint32_t kToastRows     = kToastH / 8;
 constexpr uint32_t kToastBlocks   = kToastCols * kToastRows;
-constexpr uint64_t kPanelFadeInMs = 110;
+constexpr uint64_t kPanelFadeInMs   = 110;
+constexpr uint64_t kPanelFadeOutMs  = 85;
 constexpr uint64_t kToastDurationMs = 2700;
 constexpr uint64_t kToastFadeInMs   = 110;
 constexpr uint64_t kToastFadeMs     = 280;
@@ -74,6 +78,7 @@ constexpr uint32_t kSpeedoW      = 248;
 constexpr uint32_t kSpeedoH      = 120;
 constexpr uint32_t kSpeedoX      = 3840 - 56 - kSpeedoW; // 3536
 constexpr uint32_t kSpeedoY      = 2160 - 56 - kSpeedoH; // 1984
+constexpr uint32_t kToastStackedY = kSpeedoY - 32 - kToastH; // 1792 (32px cleanly above speedo, zero shadow overlap)
 constexpr uint32_t kSpeedoR      = kCornerR;
 constexpr uint32_t kSpeedoCols   = kSpeedoW / 4;
 constexpr uint32_t kSpeedoRows   = kSpeedoH / 8;
@@ -131,6 +136,7 @@ struct Snapshot {
 	bool open;
 	bool selPinnable, selPinned, selDisabled;
 	bool selIsToggle, selIsInt, selIsSpawn;
+	bool selHasTriSave, selHasSqClear, selConfirming;
 	bool letterNav;
 	int opacity;
 	uint32_t rev;
@@ -141,6 +147,7 @@ struct Snapshot {
 	char subTitle[48];
 	char counter[24];
 	char desc[92];
+	char selCrossLbl[16];
 	uint32_t counterW;
 
 	int azCount;
@@ -156,7 +163,10 @@ struct Snapshot {
 	uint16_t rowH[kMaxVis];
 
 	uint32_t scrollPx, maxScroll, contentH, viewH;
-	bool fadeTop, fadeBot;
+	uint8_t  fadeTopStrength, fadeBotStrength;
+	int16_t  selBarY;
+	int16_t  tabBarX0, tabBarX1;
+	int8_t   selShakeX;
 	uint32_t bodyTop, bodyBot, cardH, activeH;
 };
 
@@ -209,6 +219,7 @@ extern BlurState<kSpeedoBlurW * kSpeedoBlurH> g_speedoBlur;
 
 extern uint32_t g_tileOffs[kMaxBlockCount];
 extern uint32_t g_toastTileOffs[kToastBlocks];
+extern uint32_t g_toastStackedTileOffs[kToastBlocks];
 extern uint32_t g_speedoTileOffs[kSpeedoBlocks];
 extern uint32_t* g_fgCache;
 extern uint32_t* g_toastCache;
@@ -218,8 +229,11 @@ extern uint8_t g_cornerCov[kCornerR * kCornerR];
 extern uint8_t g_cornerRim[kCornerR * kCornerR];
 
 extern bool     g_cacheValid;
+extern bool     g_closing;
+extern uint64_t g_closeStartMs;
 extern uint32_t g_sentinelPx[2];
 extern uint32_t g_toastSentPx[2];
+extern uint32_t g_toastSentY[2];
 extern uint32_t g_speedoSentPx[2];
 extern uint64_t g_toastDrawSeq[2];
 extern uint32_t g_toastDrawRev[2];
@@ -318,10 +332,10 @@ inline uint32_t MakeSentinelFb(uint32_t tag6)
 
 // BlurEngine.cpp
 bool CaptureSmoothBg(uint64_t buffer, uint64_t nowMs);
-bool CaptureToastBg(uint64_t buffer, uint64_t nowMs);
+bool CaptureToastBg(uint64_t buffer, uint64_t nowMs, uint32_t toastY);
 bool CaptureSpeedoBg(uint64_t buffer, uint64_t nowMs);
 bool BufferHasSentinel(uint64_t buffer, uint32_t expect);
-bool BufferHasToastSentinel(uint64_t buffer, uint32_t expect);
+bool BufferHasToastSentinel(uint64_t buffer, uint32_t expect, uint32_t toastY);
 bool BufferHasSpeedoSentinel(uint64_t buffer, uint32_t expect);
 
 // Rasterizer.cpp
@@ -344,14 +358,15 @@ void CompositeBlockGrid(uint32_t* dst32, const uint32_t* fg32, uint32_t bx, uint
 bool CompositePremulOverLive(uint32_t* dst32, const uint32_t* fg32, const volatile uint32_t* cur,
 	bool canRead, uint32_t fade255 = 255);
 void BlendCornerBlockBuf(uint32_t* group, const volatile uint32_t* cur,
-	uint32_t bx, uint32_t by, uint32_t cardW, uint32_t cardH);
+	uint32_t bx, uint32_t by, uint32_t cardW, uint32_t cardH, uint32_t fade255 = 255, bool drawShadow = true);
+void DrawOuterDropShadow(uint64_t buffer, uint32_t rx, uint32_t ry, uint32_t rw, uint32_t rh, uint32_t fade255 = 255);
 void InitCornerMasks();
 
 // PanelRenderer.cpp
 bool DrawPanel(uint64_t buffer, int bufIdx, bool allowBlur, uint64_t nowMs, uint64_t fseq);
 
 // HudRenderer.cpp
-bool DrawToast(uint64_t buffer, int bufIdx, uint64_t nowMs, bool allowBlur);
+bool DrawToast(uint64_t buffer, int bufIdx, uint64_t nowMs, bool allowBlur, bool stacked);
 bool DrawSpeedo(uint64_t buffer, int bufIdx, uint64_t nowMs, uint32_t fade255,
 	int dispSpd, int rawKmh, int mode, bool allowBlur);
 

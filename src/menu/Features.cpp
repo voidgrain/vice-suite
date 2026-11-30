@@ -11,7 +11,7 @@ namespace Detail {
 		false, false, false, false, false, false, false, false, false, false,
 		false, false, false, false, true,  false, false, false, false, false,
 		false, false, false, false, false, true,
-		0, 12, 1, 0, 45, 0, 80, 100, 0, 0, 0, 0, 0, 0,
+		0, 12, 1, 0, 45, 0, 80, 100, 0, 0, 0, 0, 0,
 		{}, 0
 	};
 
@@ -87,6 +87,61 @@ namespace Detail {
 		if (g_st.noDof)        n++;
 		if (g_st.noLensFlare)  n++;
 		if (g_st.noMotionBlur) n++;
+		return n;
+	}
+
+	int CountActiveCheats()
+	{
+		int n = 0;
+		if (g_st.godMode)          n++;
+		if (g_st.infAmmo)          n++;
+		if (g_st.neverWanted)      n++;
+		if (g_st.noFall)           n++;
+		if (g_st.superJump)        n++;
+		if (g_st.superSprint)      n++;
+		if (g_st.infStamina)       n++;
+		if (g_st.moonGravity)      n++;
+		if (g_st.noClip)           n++;
+		if (g_st.noMoneyDec)       n++;
+		if (g_st.vehGodMode)       n++;
+		if (g_st.vehAutoFix)       n++;
+		if (g_st.hornBoost)        n++;
+		if (g_st.freezeTime)       n++;
+		if (g_st.timeLapse)        n++;
+		if (g_st.weatherSeason > 0) n++;
+		if (g_st.meteorShower)     n++;
+		if (g_st.blackHole)        n++;
+		return n;
+	}
+
+	int DisableAllActiveCheats()
+	{
+		int n = 0;
+		if (g_st.godMode)          { g_st.godMode = false;      Engine::SetGodMode(false);        n++; }
+		if (g_st.infAmmo && Engine::SetInfAmmo(false)) { g_st.infAmmo = false; n++; }
+		if (g_st.neverWanted)      { g_st.neverWanted = false;  Engine::SetNeverWanted(false);    n++; }
+		if (g_st.noFall)           { g_st.noFall = false;       Engine::SetNoFall(false);         n++; }
+		if (g_st.superJump)        { g_st.superJump = false;    Engine::SetSuperJump(false);      n++; }
+		if (g_st.superSprint)      { g_st.superSprint = false;  Engine::SetSuperSprint(false);    n++; }
+		if (g_st.infStamina && Engine::SetInfStamina(false)) { g_st.infStamina = false; n++; }
+		if (g_st.moonGravity)      { g_st.moonGravity = false;  Engine::SetMoonGravity(false);    n++; }
+		if (g_st.noClip)           { g_st.noClip = false;       Engine::SetNoClip(false);         n++; }
+		if (g_st.noMoneyDec && Engine::SetNoMoneyDecrease(false)) { g_st.noMoneyDec = false; n++; }
+		if (g_st.vehGodMode)       { g_st.vehGodMode = false;   Engine::SetVehGodMode(false);     n++; }
+		if (g_st.vehAutoFix)       { g_st.vehAutoFix = false;   Engine::SetVehAutoFix(false);     n++; }
+		if (g_st.hornBoost)        { g_st.hornBoost = false;    Engine::SetHornBoost(false);      n++; }
+		if (g_st.freezeTime)       { g_st.freezeTime = false;   Engine::SetFreezeTime(false);     n++; }
+		if (g_st.timeLapse)        { g_st.timeLapse = false;    Engine::SetTimeLapse(false);      n++; }
+		if (g_st.weatherSeason > 0) {
+			g_st.weatherSeason = 0;
+			Engine::SetWeatherSeason(0);
+			PinStore::SetWeatherSeason(0);
+			Engine::Queue(Engine::Op::ApplySeason, 0);
+			n++;
+		}
+		if (g_st.meteorShower)     { g_st.meteorShower = false; Engine::SetMeteorShower(false);   n++; }
+		if (g_st.blackHole)        { g_st.blackHole = false;    Engine::SetBlackHole(false);      n++; }
+		if (n > 0) SyncSavedCheats();
 		return n;
 	}
 
