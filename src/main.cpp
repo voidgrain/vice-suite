@@ -71,27 +71,30 @@ namespace {
 		uint64_t inGameSinceMs = 0;
 		uint64_t lastTick = 0;
 		for (;;) {
-			uint64_t now = sceKernelGetProcessTime() / 1000;
-			if (now - lastTick >= 16) {
-				lastTick = now;
-				Menu::Tick();
-				if (!welcomeShown) {
-					if (Engine::InGame()) {
-						if (!inGameSinceMs) inGameSinceMs = now;
-						if (now - inGameSinceMs >= 1500) {
-							welcomeShown = true;
-							Overlay::ShowWelcomeToast("Vice Suite", "by voidgrain", 6000);
-							Sound::Play(Sound::ACTIVATE);
-							Log("Vice Suite welcome banner shown in-game");
+			bool nearVb = Overlay::NearVblank();
+			if (!nearVb) {
+				uint64_t now = sceKernelGetProcessTime() / 1000;
+				if (now - lastTick >= 16) {
+					lastTick = now;
+					Menu::Tick();
+					if (!welcomeShown) {
+						if (Engine::InGame()) {
+							if (!inGameSinceMs) inGameSinceMs = now;
+							if (now - inGameSinceMs >= 1500) {
+								welcomeShown = true;
+								Overlay::ShowWelcomeToast("Vice Suite", "by voidgrain", 6000);
+								Sound::Play(Sound::ACTIVATE);
+								Log("Vice Suite welcome banner shown in-game");
+							}
+						} else {
+							inGameSinceMs = 0;
 						}
-					} else {
-						inGameSinceMs = 0;
 					}
+					Features::PollEvents();
 				}
-				Features::PollEvents();
 			}
 			Overlay::Poll();
-			sceKernelUsleep(500);
+			sceKernelUsleep(nearVb ? 150u : 500u);
 		}
 		return nullptr;
 	}

@@ -35,8 +35,9 @@ struct SceVideoOutFlipStatus {
     int32_t flipPendingNum;
     int32_t currentBuffer;
     uint32_t reserved1;
-    uint8_t pad[0x20];
+    uint8_t pad[0x80];
 };
+static_assert(sizeof(SceVideoOutFlipStatus) >= 0x80, "SceVideoOutFlipStatus extended size");
 
 int32_t sceVideoOutGetFlipStatus(int32_t handle, SceVideoOutFlipStatus* status);
 

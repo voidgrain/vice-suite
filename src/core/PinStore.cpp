@@ -54,7 +54,7 @@ namespace {
 		uint8_t pinCount;
 		char pins[kMaxPins][kPinKeyLen];
 		uint8_t favCount;
-		uint8_t opacity;       // 55..100 (0 -> default 80%)
+		uint8_t opacity;       // 20..100 (0 -> default 80%)
 		uint8_t soundEnc;      // 0 -> default 100%, 1..101 -> (pct + 1)
 		uint8_t speedoMode;    // 0=Off, 1=km/h, 2=mph
 		char favs[kMaxFavVehicles][kVehNameLen];
@@ -171,7 +171,7 @@ void Load()
 	s_data.reserved0 = 0;
 	if (s_data.pinCount > kMaxPins) s_data.pinCount = kMaxPins;
 	if (s_data.favCount > kMaxFavVehicles) s_data.favCount = kMaxFavVehicles;
-	if (s_data.opacity < 55 || s_data.opacity > 100) s_data.opacity = 80;
+	if (s_data.opacity < 20 || s_data.opacity > 100) s_data.opacity = 80;
 	if (s_data.soundEnc > 101) s_data.soundEnc = 0;
 	if (s_data.speedoMode > 2) s_data.speedoMode = 0;
 	s_data.autoRestore = s_data.autoRestore ? 1 : 0;
@@ -286,12 +286,12 @@ bool ToggleFavVehicle(const char* name)
 
 int GetOpacity()
 {
-	return (s_data.opacity >= 55 && s_data.opacity <= 100) ? s_data.opacity : 80;
+	return (s_data.opacity >= 20 && s_data.opacity <= 100) ? s_data.opacity : 80;
 }
 
 void SetOpacity(int pct)
 {
-	if (pct < 55) pct = 55;
+	if (pct < 20) pct = 20;
 	if (pct > 100) pct = 100;
 	if ((int)s_data.opacity == pct) return;
 	s_data.opacity = (uint8_t)pct;

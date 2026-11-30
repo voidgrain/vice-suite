@@ -26,6 +26,7 @@ const uint64_t GOT_sceKernelMprotect           = 0xA3EA9A8;
 const uint64_t GOT_sceKernelVirtualQuery       = 0xA3EA9C0;
 const uint64_t GOT_sceVideoOutRegisterBuffers2 = 0xA3EAA28;
 const uint64_t GOT_sceVideoOutSubmitFlip       = 0xA3EAA70;
+const uint64_t GOT_sceVideoOutGetFlipStatus    = 0xA3EAA78;
 const uint64_t GOT_sceAgcDcbSetFlip            = 0xA3EB6C0;
 
 const uint64_t ImageSize = 0xE7C8000;

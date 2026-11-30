@@ -325,7 +325,7 @@ void SettingsPage()
 		PinStore::SetAutoRestore(g_st.autoRestore);
 		if (g_st.autoRestore) SyncSavedCheats();
 	}
-	if (Menu::Int("Panel opacity", &g_st.panelOpacity, 55, 100, 5, false, Menu::ICON_EYE, "%d%%", nullptr,
+	if (Menu::Int("Panel opacity", &g_st.panelOpacity, 20, 100, 5, false, Menu::ICON_EYE, "%d%%", nullptr,
 		Menu::INT_SLIDER, "Adjusts frosted glass opacity for panel, toasts, and speedo.")) {
 		PinStore::SetOpacity(g_st.panelOpacity);
 	}

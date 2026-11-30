@@ -58,47 +58,50 @@ namespace {
 		return (uint16_t)next;
 	}
 
+	inline uint32_t AvgRgb2(uint32_t a, uint32_t b)
+	{
+		uint32_t r = ((a & 0xFFu) + (b & 0xFFu) + 1u) >> 1;
+		uint32_t g = (((a >> 8) & 0xFFu) + ((b >> 8) & 0xFFu) + 1u) >> 1;
+		uint32_t bl = (((a >> 16) & 0xFFu) + ((b >> 16) & 0xFFu) + 1u) >> 1;
+		return PackRgb((uint8_t)r, (uint8_t)g, (uint8_t)bl);
+	}
+
 	template <int kCells>
 	bool CaptureSmoothBgState(uint64_t buffer, uint32_t rx, uint32_t ry, uint32_t rw, int maxY,
 		BlurState<kCells>& st, int bw, int bh, uint64_t nowMs)
 	{
-		// 9-tap jittered 3x3 sampling grid across each 64x64 cell
-		static const int kTaps9[9][2] = {
-			{ 10,  8 }, { 32, 14 }, { 54, 10 },
-			{ 14, 32 }, { 30, 34 }, { 52, 30 },
-			{  8, 52 }, { 34, 54 }, { 54, 50 }
-		};
+		// Coarse 128x128 (2-cell stride) 3-tap median-of-3 sampling:
+		// Drops both single bright outliers (headlights) and dark outliers (poles/bars)
+		// while cutting WC framebuffer reads by >5x (~240 reads for the whole 4K panel = <0.15 ms!).
+		static const int kTaps3[3][2] = { { 20, 22 }, { 64, 68 }, { 108, 102 } };
 
-		for (int gy = 0; gy < bh; gy++) {
-			for (int gx = 0; gx < bw; gx++) {
-				uint32_t sumR = 0, sumG = 0, sumB = 0;
-				uint32_t minL = 0xFFFFFFFFu, maxL = 0;
-				uint32_t minR = 0, minG = 0, minB = 0;
-				uint32_t maxR = 0, maxG = 0, maxB = 0;
-				for (int t = 0; t < 9; t++) {
-					int sx = gx * (int)kBlurStep + kTaps9[t][0];
-					int sy = gy * (int)kBlurStep + kTaps9[t][1];
+		int lastEvenX = ((bw - 1) & ~1);
+		int lastEvenY = ((bh - 1) & ~1);
+
+		for (int gy = 0; gy < bh; gy += 2) {
+			for (int gx = 0; gx < bw; gx += 2) {
+				uint32_t tr[3], tg[3], tb[3], tl[3];
+				for (int t = 0; t < 3; t++) {
+					int sx = gx * (int)kBlurStep + kTaps3[t][0];
+					int sy = gy * (int)kBlurStep + kTaps3[t][1];
 					if (sx < 8) sx = 8; else if (sx > (int)rw - 8) sx = (int)rw - 8;
 					if (sy < 8) sy = 8; else if (sy > maxY) sy = maxY;
 					uint32_t c = *(const volatile uint32_t*)(buffer + TiledOffset(rx + (uint32_t)sx, ry + (uint32_t)sy));
 					uint32_t cr, cg, cb;
 					UnpackFbRgb(c, &cr, &cg, &cb);
-					uint32_t l = cr * 77u + cg * 150u + cb * 29u;
-					sumR += cr; sumG += cg; sumB += cb;
-					if (l < minL) { minL = l; minR = cr; minG = cg; minB = cb; }
-					if (l >= maxL) { maxL = l; maxR = cr; maxG = cg; maxB = cb; }
+					tr[t] = cr; tg[t] = cg; tb[t] = cb;
+					tl[t] = cr * 77u + cg * 150u + cb * 29u;
 				}
-				// 7-of-9 trimmed mean: drop single brightest & darkest tap to suppress specular spikes
-				uint32_t remR = (sumR > minR + maxR) ? (sumR - minR - maxR) : 0u;
-				uint32_t remG = (sumG > minG + maxG) ? (sumG - minG - maxG) : 0u;
-				uint32_t remB = (sumB > minB + maxB) ? (sumB - minB - maxB) : 0u;
-				uint32_t mr = (remR + 3u) / 7u;
-				uint32_t mg = (remG + 3u) / 7u;
-				uint32_t mb = (remB + 3u) / 7u;
-				// Soft highlight knee above 175 -> smoothly compresses bright HDR sky/sun into [175..215]
-				if (mr > 175u) mr = 175u + ((mr - 175u) >> 1);
-				if (mg > 175u) mg = 175u + ((mg - 175u) >> 1);
-				if (mb > 175u) mb = 175u + ((mb - 175u) >> 1);
+				// Median of 3 by luminance
+				int mid = 1;
+				if ((tl[0] >= tl[1] && tl[0] <= tl[2]) || (tl[0] <= tl[1] && tl[0] >= tl[2])) mid = 0;
+				else if ((tl[2] >= tl[0] && tl[2] <= tl[1]) || (tl[2] <= tl[0] && tl[2] >= tl[1])) mid = 2;
+				uint32_t mr = tr[mid], mg = tg[mid], mb = tb[mid];
+
+				// Soft highlight knee above 170 -> smoothly compresses bright HDR sky/sun into [170..208]
+				if (mr > 170u) mr = 170u + (((mr - 170u) * 115u) >> 8);
+				if (mg > 170u) mg = 170u + (((mg - 170u) * 115u) >> 8);
+				if (mb > 170u) mb = 170u + (((mb - 170u) * 115u) >> 8);
 				// Frosted glass diffusion (55% desaturation toward luma)
 				uint32_t luma = (mr * 77u + mg * 150u + mb * 29u) >> 8;
 				mr = (mr * 115u + luma * 141u + 128u) >> 8;
@@ -106,7 +109,21 @@ namespace {
 				mb = (mb * 115u + luma * 141u + 128u) >> 8;
 				st.spatial[gy * bw + gx] = PackRgb((uint8_t)mr, (uint8_t)mg, (uint8_t)mb);
 			}
+			// Interpolate odd columns on this even row
+			for (int gx = 1; gx < bw; gx += 2) {
+				uint32_t leftC = st.spatial[gy * bw + (gx - 1)];
+				uint32_t rightC = (gx + 1 < bw) ? st.spatial[gy * bw + (gx + 1)] : st.spatial[gy * bw + lastEvenX];
+				st.spatial[gy * bw + gx] = AvgRgb2(leftC, rightC);
+			}
 		}
+		// Interpolate odd rows between even rows
+		for (int gy = 1; gy < bh; gy += 2) {
+			int botY = (gy + 1 < bh) ? (gy + 1) : lastEvenY;
+			for (int gx = 0; gx < bw; gx++) {
+				st.spatial[gy * bw + gx] = AvgRgb2(st.spatial[(gy - 1) * bw + gx], st.spatial[botY * bw + gx]);
+			}
+		}
+
 		GaussBlurGrid5(st.spatial, st.tmp, st.spatial, bw, bh);
 		GaussBlurGrid5(st.spatial, st.tmp, st.spatial, bw, bh);
 
@@ -143,9 +160,11 @@ namespace {
 			return true;
 		}
 
-		// 1. Mid-clear black-frame rejection (requires 2 consecutive dark frames)
-		bool looksBlackClear = (st.avgLuma >= 16u) && (candLuma <= 3u || nearBlack * 100 >= total * 85);
-		if (looksBlackClear) {
+		// 1. Mid-clear black-frame or full-white flash rejection (requires 2 consecutive frames)
+		// Note: post-knee max channel value is 208, so >= 196 catches sudden near-white flashes.
+		bool looksBlackClear = (st.avgLuma >= 14u) && (candLuma <= 4u || nearBlack * 100 >= total * 80);
+		bool looksWhiteFlash = (st.avgLuma <= 145u) && (candLuma >= 196u);
+		if (looksBlackClear || looksWhiteFlash) {
 			if (st.pendingBlackCount < 2) {
 				st.pendingBlackCount++;
 				st.prevCandLuma = candLuma;
@@ -159,10 +178,10 @@ namespace {
 		// 2. 1-frame spike confirmation: wait 1 frame before accepting an abrupt global jump
 		int lumaDelta = (int)candLuma - (int)st.avgLuma;
 		if (lumaDelta < 0) lumaDelta = -lumaDelta;
-		if (st.stableFrames >= 2 && lumaDelta >= 34) {
+		if (st.stableFrames >= 2 && lumaDelta >= 26) {
 			int prevDiff = st.hasPrevCand ? ((int)candLuma - (int)st.prevCandLuma) : 999;
 			if (prevDiff < 0) prevDiff = -prevDiff;
-			if (prevDiff > 20) {
+			if (prevDiff > 16) {
 				st.prevCandLuma = candLuma;
 				st.hasPrevCand = true;
 				return false;
@@ -172,18 +191,18 @@ namespace {
 		st.hasPrevCand = true;
 		if (st.stableFrames < 255) st.stableFrames++;
 
-		// 3. Time-scaled 8.8 fixed-point EMA + slew-rate limiter (<= 10 RGB/frame)
-		uint64_t dt = (st.lastCaptureMs > 0 && nowMs > st.lastCaptureMs) ? (nowMs - st.lastCaptureMs) : 33u;
+		// 3. Time-scaled 8.8 fixed-point EMA + tight slew-rate limiter (<= ~8 RGB per 100ms update)
+		uint64_t dt = (st.lastCaptureMs > 0 && nowMs > st.lastCaptureMs) ? (nowMs - st.lastCaptureMs) : 100u;
 		if (dt < 16u) dt = 16u;
-		if (dt > 50u) dt = 50u;
+		if (dt > 120u) dt = 120u;
 		st.lastCaptureMs = nowMs;
 
-		int alpha256 = (int)((dt * 256u) / (dt + 240u));
-		if (alpha256 < 12) alpha256 = 12;
-		if (alpha256 > 64) alpha256 = 64;
-		int maxStep88 = (int)(dt * 72u);
-		if (maxStep88 < 1024) maxStep88 = 1024;
-		if (maxStep88 > 2560) maxStep88 = 2560;
+		int alpha256 = (int)((dt * 256u) / (dt + 320u));
+		if (alpha256 < 10) alpha256 = 10;
+		if (alpha256 > 76) alpha256 = 76;
+		int maxStep88 = (int)(dt * 24u);
+		if (maxStep88 < 512) maxStep88 = 512;
+		if (maxStep88 > 2048) maxStep88 = 2048;
 
 		uint32_t outLumaSum = 0;
 		for (int i = 0; i < total; i++) {
@@ -204,20 +223,22 @@ namespace {
 		return true;
 	}
 
-	bool BufferHasSentinelAt(uint64_t buffer, uint32_t rx, uint32_t ry,
-		const uint32_t* sx, const uint32_t* sy, uint32_t expect)
+	int CountSentinelsAt(uint64_t buffer, uint32_t rx, uint32_t ry,
+		const uint32_t* sx, const uint32_t* sy, int count, uint32_t expect)
 	{
-		if (!expect) return false;
-		for (int i = 0; i < 4; i++) {
+		if (!expect) return 0;
+		int hits = 0;
+		for (int i = 0; i < count; i++) {
 			uint32_t px = *(const volatile uint32_t*)(buffer + TiledOffset(rx + sx[i], ry + sy[i]));
-			if (px != expect) return false;
+			if (px == expect) hits++;
 		}
-		return true;
+		return hits;
 	}
 }
 
-bool CaptureSmoothBg(uint64_t buffer, uint64_t nowMs)
+bool CaptureSmoothBg(uint64_t buffer, uint64_t nowMs, uint32_t /*cardH*/)
 {
+	// Always sample full kMaxCardH so switching between short/tall tabs never shifts blur luma
 	return CaptureSmoothBgState(buffer, kX, kY, kW, (int)kMaxCardH - 8,
 		g_panelBlur, kBlurW, kBlurH, nowMs);
 }
@@ -234,19 +255,20 @@ bool CaptureSpeedoBg(uint64_t buffer, uint64_t nowMs)
 		g_speedoBlur, kSpeedoBlurW, kSpeedoBlurH, nowMs);
 }
 
-bool BufferHasSentinel(uint64_t buffer, uint32_t expect)
+int CountPanelSentinels(uint64_t buffer, uint32_t expect, uint32_t botY)
 {
-	return BufferHasSentinelAt(buffer, kX, kY, kSentX, kSentY, expect);
+	uint32_t sy[6] = { kSentTopY, kSentTopY, kSentMidY, kSentMidY, botY, botY };
+	return CountSentinelsAt(buffer, kX, kY, kSentX, sy, 6, expect);
 }
 
-bool BufferHasToastSentinel(uint64_t buffer, uint32_t expect, uint32_t toastY)
+int CountToastSentinels(uint64_t buffer, uint32_t expect, uint32_t toastY)
 {
-	return BufferHasSentinelAt(buffer, kToastX, toastY, kToastSentX, kToastSentY, expect);
+	return CountSentinelsAt(buffer, kToastX, toastY, kToastSentX, kToastSentY, 4, expect);
 }
 
-bool BufferHasSpeedoSentinel(uint64_t buffer, uint32_t expect)
+int CountSpeedoSentinels(uint64_t buffer, uint32_t expect)
 {
-	return BufferHasSentinelAt(buffer, kSpeedoX, kSpeedoY, kSpeedoSentX, kSpeedoSentY, expect);
+	return CountSentinelsAt(buffer, kSpeedoX, kSpeedoY, kSpeedoSentX, kSpeedoSentY, 4, expect);
 }
 
 } // namespace Detail

@@ -1,6 +1,7 @@
 #include "overlay/OverlayInternal.h"
 #include "overlay/UiAssets.h"
-#include <emmintrin.h>
+#include <smmintrin.h>
+#include <string.h>
 
 namespace Overlay {
 namespace Detail {
@@ -76,11 +77,11 @@ void BlendBandPxBuf(uint32_t* band, uint8_t* wBand, uint32_t idx,
 	}
 	uint32_t bg = band[idx];
 	uint32_t inv = 255u - alpha;
-	uint8_t r = (uint8_t)(((bg & 0xFFu) * inv + fgR * alpha + 127u) / 255u);
-	uint8_t g = (uint8_t)((((bg >> 8) & 0xFFu) * inv + fgG * alpha + 127u) / 255u);
-	uint8_t b = (uint8_t)((((bg >> 16) & 0xFFu) * inv + fgB * alpha + 127u) / 255u);
+	uint8_t r = (uint8_t)Div255Round((bg & 0xFFu) * inv + fgR * alpha);
+	uint8_t g = (uint8_t)Div255Round(((bg >> 8) & 0xFFu) * inv + fgG * alpha);
+	uint8_t b = (uint8_t)Div255Round(((bg >> 16) & 0xFFu) * inv + fgB * alpha);
 	band[idx] = (uint32_t)r | ((uint32_t)g << 8) | ((uint32_t)b << 16);
-	wBand[idx] = (uint8_t)((wBand[idx] * inv + 127u) / 255u);
+	wBand[idx] = (uint8_t)Div255Round(wBand[idx] * inv);
 }
 
 void BlitMask4Buf(uint32_t* band, uint8_t* wBand, uint32_t bufW,
@@ -203,7 +204,9 @@ void CompositeBlockGrid(uint32_t* dst32, const uint32_t* fg32, uint32_t bx, uint
 		if (g_hdrMode) {
 			for (int i = 0; i < 32; i++) {
 				uint32_t fg = fg32[i];
-				dst32[i] = PackHdrRgb((uint8_t)(fg & 0xFFu), (uint8_t)((fg >> 8) & 0xFFu), (uint8_t)((fg >> 16) & 0xFFu));
+				dst32[i] = (fg >> 24)
+					? (g_hdrR[fg & 0xFFu] | g_hdrG[(fg >> 8) & 0xFFu] | g_hdrB[(fg >> 16) & 0xFFu])
+					: PackHdrRgb((uint8_t)(fg & 0xFFu), (uint8_t)((fg >> 8) & 0xFFu), (uint8_t)((fg >> 16) & 0xFFu));
 			}
 		} else {
 			for (int i = 0; i < 32; i++) dst32[i] = fg32[i] | 0xFF000000u;
@@ -256,7 +259,7 @@ void CompositeBlockGrid(uint32_t* dst32, const uint32_t* fg32, uint32_t bx, uint
 				if (r > 255u) r = 255u;
 				if (g > 255u) g = 255u;
 				if (b > 255u) b = 255u;
-				dst32[j * 4 + dx] = hdr ? PackHdrRgb((uint8_t)r, (uint8_t)g, (uint8_t)b)
+				dst32[j * 4 + dx] = hdr ? (g_hdrR[r] | g_hdrG[g] | g_hdrB[b])
 					: (r | (g << 8) | (b << 16) | 0xFF000000u);
 			} else {
 				dst32[j * 4 + dx] = hdr
@@ -270,64 +273,61 @@ void CompositeBlockGrid(uint32_t* dst32, const uint32_t* fg32, uint32_t bx, uint
 	}
 }
 
-bool CompositePremulOverLive(uint32_t* dst32, const uint32_t* fg32, const volatile uint32_t* cur,
-	bool canRead, uint32_t fade255)
-{
-	bool any = false;
-	for (int i = 0; i < 32; i++) {
-		if ((fg32[i] >> 24) < 255u) { any = true; break; }
-	}
-	if (!any) return false;
-
-	const bool hdr = g_hdrMode;
-	const uint32_t fallbackBg = PackFbRgb(24, 24, 32);
-
-	for (int i = 0; i < 32; i++) {
-		uint32_t fg = fg32[i];
-		uint32_t w = fg >> 24;
-		if (w == 255u) {
-			dst32[i] = canRead ? cur[i] : fallbackBg;
-			continue;
-		}
-		uint32_t fgR = fg & 0xFFu;
-		uint32_t fgG = (fg >> 8) & 0xFFu;
-		uint32_t fgB = (fg >> 16) & 0xFFu;
-		if (hdr) {
-			uint32_t srcA = 255u - w;
-			uint32_t ur = (fgR * 255u) / srcA; if (ur > 255u) ur = 255u;
-			uint32_t ug = (fgG * 255u) / srcA; if (ug > 255u) ug = 255u;
-			uint32_t ub = (fgB * 255u) / srcA; if (ub > 255u) ub = 255u;
-			uint32_t fgFb = PackHdrRgb((uint8_t)ur, (uint8_t)ug, (uint8_t)ub);
-			uint32_t effA = (fade255 < 255u) ? ((srcA * fade255 + 127u) / 255u) : srcA;
-			uint32_t orig = canRead ? cur[i] : fallbackBg;
-			dst32[i] = BlendFbPx(orig, fgFb, (uint8_t)effA);
-			continue;
-		}
-		if (fade255 < 255u) {
-			fgR = (fgR * fade255 + 127u) / 255u;
-			fgG = (fgG * fade255 + 127u) / 255u;
-			fgB = (fgB * fade255 + 127u) / 255u;
-			uint32_t a = ((255u - w) * fade255 + 127u) / 255u;
-			w = 255u - a;
-		}
-		if (w == 0) {
-			dst32[i] = fgR | (fgG << 8) | (fgB << 16) | 0xFF000000u;
-		} else {
-			uint32_t orig = canRead ? cur[i] : fallbackBg;
-			uint32_t r = fgR + ((((orig & 0xFFu) * w) * 257u) >> 16);
-			uint32_t g = fgG + (((((orig >> 8) & 0xFFu) * w) * 257u) >> 16);
-			uint32_t b = fgB + (((((orig >> 16) & 0xFFu) * w) * 257u) >> 16);
-			if (r > 255u) r = 255u;
-			if (g > 255u) g = 255u;
-			if (b > 255u) b = 255u;
-			dst32[i] = r | (g << 8) | (b << 16) | 0xFF000000u;
-		}
-	}
-	return true;
-}
-
 namespace {
-	uint8_t s_cornerShadow[kCornerR * kCornerR];
+	constexpr uint32_t kShadowChunkBlocks = 128;
+	constexpr uint32_t kMaxCornerBlocks   = 128;
+	constexpr uint32_t kPromptChunkBlocks = 128;
+
+	uint8_t  s_cornerShadow[kCornerR * kCornerR];
+	uint8_t  s_shadowLinear[kShadowR];
+	uint8_t  s_shadowStripCorner[kShadowR][kCornerR + kShadowR];
+	uint32_t s_recip255[256];
+
+	alignas(16) uint32_t s_workBlocks[kShadowChunkBlocks][32];
+	uint32_t             s_workOffs[kShadowChunkBlocks];
+	uint8_t              s_shadowAlphas[kShadowChunkBlocks][32];
+
+	uint32_t             s_cornerBx[kMaxCornerBlocks];
+	uint32_t             s_cornerBy[kMaxCornerBlocks];
+	uint32_t             s_cornerIdx[kMaxCornerBlocks];
+
+	inline void StreamLoadBlock(uint32_t* dst32, const uint8_t* srcPtr)
+	{
+		__m128i* d = (__m128i*)dst32;
+		if (((uintptr_t)srcPtr & 15u) == 0u) {
+			const __m128i* s = (const __m128i*)srcPtr;
+			d[0] = _mm_stream_load_si128((__m128i*)(s + 0));
+			d[1] = _mm_stream_load_si128((__m128i*)(s + 1));
+			d[2] = _mm_stream_load_si128((__m128i*)(s + 2));
+			d[3] = _mm_stream_load_si128((__m128i*)(s + 3));
+			d[4] = _mm_stream_load_si128((__m128i*)(s + 4));
+			d[5] = _mm_stream_load_si128((__m128i*)(s + 5));
+			d[6] = _mm_stream_load_si128((__m128i*)(s + 6));
+			d[7] = _mm_stream_load_si128((__m128i*)(s + 7));
+		} else {
+			const __m128i* s = (const __m128i*)srcPtr;
+			for (int k = 0; k < 8; k++) d[k] = _mm_loadu_si128(s + k);
+		}
+	}
+
+	inline void StreamStoreBlock(uint8_t* dstPtr, const uint32_t* src32)
+	{
+		const __m128i* s = (const __m128i*)src32;
+		if (((uintptr_t)dstPtr & 15u) == 0u) {
+			__m128i* d = (__m128i*)dstPtr;
+			_mm_stream_si128(d + 0, _mm_load_si128(s + 0));
+			_mm_stream_si128(d + 1, _mm_load_si128(s + 1));
+			_mm_stream_si128(d + 2, _mm_load_si128(s + 2));
+			_mm_stream_si128(d + 3, _mm_load_si128(s + 3));
+			_mm_stream_si128(d + 4, _mm_load_si128(s + 4));
+			_mm_stream_si128(d + 5, _mm_load_si128(s + 5));
+			_mm_stream_si128(d + 6, _mm_load_si128(s + 6));
+			_mm_stream_si128(d + 7, _mm_load_si128(s + 7));
+		} else {
+			__m128i* d = (__m128i*)dstPtr;
+			for (int k = 0; k < 8; k++) _mm_storeu_si128(d + k, _mm_load_si128(s + k));
+		}
+	}
 
 	uint32_t Isqrt32(uint32_t v)
 	{
@@ -346,7 +346,7 @@ namespace {
 	}
 }
 
-void BlendCornerBlockBuf(uint32_t* group, const volatile uint32_t* cur,
+void BlendCornerBlockBuf(uint32_t* group, const uint32_t* cur,
 	uint32_t bx, uint32_t by, uint32_t cardW, uint32_t cardH, uint32_t fade255, bool drawShadow)
 {
 	const uint32_t rimWhite = PackFbRgb(255, 255, 255);
@@ -355,17 +355,28 @@ void BlendCornerBlockBuf(uint32_t* group, const volatile uint32_t* cur,
 	for (uint32_t j = 0; j < 8; j++) {
 		uint32_t py = y0 + j;
 		uint32_t cy = (py < kCornerR) ? py : (py >= cardH - kCornerR ? (cardH - 1u - py) : kCornerR);
-		if (cy >= kCornerR) continue;
+		if (cy >= kCornerR) {
+			if (fade255 < 255u) {
+				for (uint32_t dx = 0; dx < 4; dx++) {
+					uint32_t idx = j * 4u + dx;
+					group[idx] = BlendFbPx(cur[idx], group[idx], (uint8_t)fade255);
+				}
+			}
+			continue;
+		}
 		for (uint32_t dx = 0; dx < 4; dx++) {
 			uint32_t px = x0 + dx;
 			uint32_t cx = (px < kCornerR) ? px : (px >= cardW - kCornerR ? (cardW - 1u - px) : kCornerR);
-			if (cx >= kCornerR) continue;
 			uint32_t idx = j * 4u + dx;
+			if (cx >= kCornerR) {
+				if (fade255 < 255u) group[idx] = BlendFbPx(cur[idx], group[idx], (uint8_t)fade255);
+				continue;
+			}
 			uint8_t cov = g_cornerCov[cy * kCornerR + cx];
 			uint32_t bg = cur[idx];
 			if (drawShadow && cov < 255) {
 				uint8_t sa = s_cornerShadow[cy * kCornerR + cx];
-				if (sa && fade255 < 255u) sa = (uint8_t)((sa * fade255 + 127u) / 255u);
+				if (sa && fade255 < 255u) sa = (uint8_t)Div255Round(sa * fade255);
 				if (sa) bg = BlendFbPx(bg, shadowDark, sa);
 			}
 			if (cov == 0) {
@@ -374,9 +385,131 @@ void BlendCornerBlockBuf(uint32_t* group, const volatile uint32_t* cur,
 				uint32_t card = group[idx];
 				uint8_t rim = g_cornerRim[cy * kCornerR + cx];
 				if (rim) card = BlendFbPx(card, rimWhite, rim);
-				uint8_t effA = (fade255 < 255u) ? (uint8_t)((cov * fade255 + 127u) / 255u) : cov;
+				uint8_t effA = (fade255 < 255u) ? (uint8_t)Div255Round(cov * fade255) : cov;
 				group[idx] = (effA < 255u) ? BlendFbPx(bg, card, effA) : card;
 			}
+		}
+	}
+}
+
+void DrawBatchedCorners(uint64_t buffer, const uint32_t* fbCache, const uint32_t* tileOffs,
+	uint32_t cols, uint32_t cardRows, uint32_t cardW, uint32_t cardH,
+	bool canRead, uint32_t fade255, bool drawShadow)
+{
+	const uint32_t kCornerCols = (kCornerR + 3u) / 4u;
+	const uint32_t kCornerRows = (kCornerR + 7u) / 8u;
+	uint8_t* dst = (uint8_t*)buffer;
+
+	uint32_t n = 0;
+	for (uint32_t by = 0; by < cardRows; by++) {
+		if (by >= kCornerRows && by + kCornerRows < cardRows) continue;
+		for (uint32_t bx = 0; bx < cols; bx++) {
+			if (bx >= kCornerCols && bx + kCornerCols < cols) continue;
+			if (n >= kMaxCornerBlocks) break;
+			uint32_t idx = by * cols + bx;
+			s_cornerIdx[n] = idx;
+			s_workOffs[n] = tileOffs[idx];
+			s_cornerBx[n] = bx;
+			s_cornerBy[n] = by;
+			n++;
+		}
+	}
+	if (n == 0) return;
+
+	// Pass 1: Pure WC streaming read burst into shared L1 work buffer
+	if (canRead) {
+		for (uint32_t i = 0; i < n; i++) {
+			StreamLoadBlock(s_workBlocks[i], dst + s_workOffs[i]);
+		}
+	}
+
+	// Pass 2: Pure L1-cached corner blend in-place
+	alignas(16) uint32_t tmp[32];
+	for (uint32_t i = 0; i < n; i++) {
+		memcpy(tmp, &fbCache[s_cornerIdx[i] * 32u], 128u);
+		if (canRead) {
+			BlendCornerBlockBuf(tmp, s_workBlocks[i],
+				s_cornerBx[i], s_cornerBy[i], cardW, cardH, fade255, drawShadow);
+		}
+		memcpy(s_workBlocks[i], tmp, 128u);
+	}
+
+	// Pass 3: Pure WC streaming write burst
+	for (uint32_t i = 0; i < n; i++) {
+		StreamStoreBlock(dst + s_workOffs[i], s_workBlocks[i]);
+	}
+}
+
+void DrawBatchedPrompts(uint64_t buffer, const uint32_t* fgCache, const uint32_t* tileOffs,
+	const uint32_t* activeBlocks, uint32_t activeCount, bool canRead, uint32_t fade255)
+{
+	if (!activeCount || fade255 == 0) return;
+	uint8_t* dst = (uint8_t*)buffer;
+	const bool hdr = g_hdrMode;
+	const uint32_t fallbackBg = PackFbRgb(24, 24, 32);
+
+	for (uint32_t base = 0; base < activeCount; base += kPromptChunkBlocks) {
+		uint32_t count = activeCount - base;
+		if (count > kPromptChunkBlocks) count = kPromptChunkBlocks;
+
+		// Pass 1: Pure WC streaming read burst
+		if (canRead) {
+			for (uint32_t k = 0; k < count; k++) {
+				StreamLoadBlock(s_workBlocks[k], dst + tileOffs[activeBlocks[base + k]]);
+			}
+		} else {
+			for (uint32_t k = 0; k < count; k++) {
+				for (uint32_t i = 0; i < 32u; i++) s_workBlocks[k][i] = fallbackBg;
+			}
+		}
+
+		// Pass 2: Pure L1-cached alpha composite (zero hardware divisions)
+		for (uint32_t k = 0; k < count; k++) {
+			const uint32_t* fg32 = &fgCache[activeBlocks[base + k] * 32u];
+			uint32_t* dst32 = s_workBlocks[k];
+			for (uint32_t i = 0; i < 32u; i++) {
+				uint32_t fg = fg32[i];
+				uint32_t w = fg >> 24;
+				if (w == 255u) continue;
+				uint32_t fgR = fg & 0xFFu;
+				uint32_t fgG = (fg >> 8) & 0xFFu;
+				uint32_t fgB = (fg >> 16) & 0xFFu;
+				if (hdr) {
+					uint32_t srcA = 255u - w;
+					uint32_t mul = s_recip255[srcA];
+					uint32_t ur = (fgR * mul + 2048u) >> 12; if (ur > 255u) ur = 255u;
+					uint32_t ug = (fgG * mul + 2048u) >> 12; if (ug > 255u) ug = 255u;
+					uint32_t ub = (fgB * mul + 2048u) >> 12; if (ub > 255u) ub = 255u;
+					uint32_t fgFb = PackHdrRgb((uint8_t)ur, (uint8_t)ug, (uint8_t)ub);
+					uint32_t effA = (fade255 < 255u) ? Div255Round(srcA * fade255) : srcA;
+					dst32[i] = BlendFbPx(dst32[i], fgFb, (uint8_t)effA);
+				} else {
+					if (fade255 < 255u) {
+						fgR = Div255Round(fgR * fade255);
+						fgG = Div255Round(fgG * fade255);
+						fgB = Div255Round(fgB * fade255);
+						uint32_t a = Div255Round((255u - w) * fade255);
+						w = 255u - a;
+					}
+					if (w == 0) {
+						dst32[i] = fgR | (fgG << 8) | (fgB << 16) | 0xFF000000u;
+					} else {
+						uint32_t orig = dst32[i];
+						uint32_t r = fgR + ((((orig & 0xFFu) * w) * 257u) >> 16);
+						uint32_t g = fgG + (((((orig >> 8) & 0xFFu) * w) * 257u) >> 16);
+						uint32_t b = fgB + (((((orig >> 16) & 0xFFu) * w) * 257u) >> 16);
+						if (r > 255u) r = 255u;
+						if (g > 255u) g = 255u;
+						if (b > 255u) b = 255u;
+						dst32[i] = r | (g << 8) | (b << 16) | 0xFF000000u;
+					}
+				}
+			}
+		}
+
+		// Pass 3: Pure WC streaming write burst
+		for (uint32_t k = 0; k < count; k++) {
+			StreamStoreBlock(dst + tileOffs[activeBlocks[base + k]], s_workBlocks[k]);
 		}
 	}
 }
@@ -389,62 +522,94 @@ void DrawOuterDropShadow(uint64_t buffer, uint32_t rx, uint32_t ry, uint32_t rw,
 
 	uint8_t* dst = (uint8_t*)buffer;
 	const uint32_t shadowDark = PackFbRgb(6, 5, 10);
-	const int32_t rad8 = (int32_t)kCornerR * 8;
-	const int32_t maxD8 = (int32_t)pad * 8;
-	const int32_t inL8 = (int32_t)rx * 8 + rad8;
-	const int32_t inR8 = (int32_t)(rx + rw) * 8 - rad8;
-	const int32_t inT8 = (int32_t)ry * 8 + rad8;
-	const int32_t inB8 = (int32_t)(ry + rh) * 8 - rad8;
+	const uint32_t innerL = rx + kCornerR;
+	const uint32_t innerR = rx + rw - kCornerR;
+	const uint32_t innerT = ry + kCornerR;
+	const uint32_t innerB = ry + rh - kCornerR;
 
-	auto drawStrip = [&](uint32_t xStart, uint32_t xEnd, uint32_t yStart, uint32_t yEnd) {
-		uint32_t group[32];
-		uint8_t alphas[32];
+	uint32_t n = 0;
+	auto flushChunk = [&]() {
+		if (n == 0) return;
+		// Pass 1: Pure WC streaming read burst (16 KB, L1-resident)
+		for (uint32_t i = 0; i < n; i++) {
+			StreamLoadBlock(s_workBlocks[i], dst + s_workOffs[i]);
+		}
+		// Pass 2: Pure L1-cached shadow blend
+		for (uint32_t i = 0; i < n; i++) {
+			uint32_t* blk = s_workBlocks[i];
+			const uint8_t* alphas = s_shadowAlphas[i];
+			for (uint32_t idx = 0; idx < 32u; idx++) {
+				uint8_t a = alphas[idx];
+				if (a) blk[idx] = BlendFbPx(blk[idx], shadowDark, a);
+			}
+		}
+		// Pass 3: Pure WC streaming write burst
+		for (uint32_t i = 0; i < n; i++) {
+			StreamStoreBlock(dst + s_workOffs[i], s_workBlocks[i]);
+		}
+		n = 0;
+	};
+
+	auto collectHStrip = [&](uint32_t yStart, uint32_t yEnd, bool isTop) {
 		for (uint32_t y = yStart; y < yEnd; y += 8u) {
-			for (uint32_t x = xStart; x < xEnd; x += 4u) {
+			for (uint32_t x = rx - pad; x < rx + rw + pad; x += 4u) {
+				uint8_t* alphas = s_shadowAlphas[n];
 				bool any = false;
 				for (uint32_t j = 0; j < 8u; j++) {
-					int32_t py8 = (int32_t)(y + j) * 8 + 4;
-					int32_t qy8 = (py8 < inT8) ? (inT8 - py8) : (py8 > inB8 ? (py8 - inB8) : 0);
+					uint32_t py = y + j;
+					uint32_t dOut = isTop ? (ry - 1u - py) : (py - (ry + rh));
 					for (uint32_t dx = 0; dx < 4u; dx++) {
-						int32_t px8 = (int32_t)(x + dx) * 8 + 4;
-						int32_t qx8 = (px8 < inL8) ? (inL8 - px8) : (px8 > inR8 ? (px8 - inR8) : 0);
-						uint32_t idx = j * 4u + dx;
-						int32_t dist8;
-						if (qx8 > 0 && qy8 > 0) {
-							uint32_t d8 = Isqrt32((uint32_t)(qx8 * qx8 + qy8 * qy8));
-							dist8 = (int32_t)d8 - rad8;
-						} else {
-							dist8 = (qx8 > qy8 ? qx8 : qy8) - rad8;
-						}
-						uint8_t a = 0;
-						if (dist8 >= 0 && dist8 < maxD8) {
-							uint32_t u = (uint32_t)(maxD8 - dist8) * 255u / (uint32_t)maxD8;
-							uint32_t aa = (((u * u) / 255u) * 50u) / 255u;
-							if (fade255 < 255u) aa = (aa * fade255 + 127u) / 255u;
-							a = (uint8_t)aa;
-							if (a > 0u) any = true;
-						}
-						alphas[idx] = a;
+						uint32_t px = x + dx;
+						uint8_t a;
+						if (px < innerL) a = s_shadowStripCorner[dOut][innerL - 1u - px];
+						else if (px >= innerR) a = s_shadowStripCorner[dOut][px - innerR];
+						else a = s_shadowLinear[dOut];
+						if (a && fade255 < 255u) a = (uint8_t)Div255Round(a * fade255);
+						alphas[j * 4u + dx] = a;
+						if (a) any = true;
 					}
 				}
-				if (!any) continue;
-				uint8_t* blkPtr = dst + TiledOffset(x, y);
-				const __m128i* s = (const __m128i*)blkPtr;
-				__m128i* g = (__m128i*)group;
-				for (int k = 0; k < 8; k++) _mm_storeu_si128(g + k, _mm_loadu_si128(s + k));
-				for (uint32_t idx = 0; idx < 32u; idx++) {
-					if (alphas[idx]) group[idx] = BlendFbPx(group[idx], shadowDark, alphas[idx]);
+				if (any) {
+					s_workOffs[n] = (uint32_t)TiledOffset(x, y);
+					n++;
+					if (n == kShadowChunkBlocks) flushChunk();
 				}
-				__m128i* d = (__m128i*)blkPtr;
-				for (int k = 0; k < 8; k++) _mm_stream_si128(d + k, _mm_loadu_si128(g + k));
 			}
 		}
 	};
 
-	drawStrip(rx - pad, rx + rw + pad, ry - pad, ry);
-	drawStrip(rx - pad, rx + rw + pad, ry + rh, ry + rh + pad);
-	drawStrip(rx - pad, rx, ry, ry + rh);
-	drawStrip(rx + rw, rx + rw + pad, ry, ry + rh);
+	auto collectVStrip = [&](uint32_t xStart, uint32_t xEnd, bool isLeft) {
+		for (uint32_t y = ry; y < ry + rh; y += 8u) {
+			for (uint32_t x = xStart; x < xEnd; x += 4u) {
+				uint8_t* alphas = s_shadowAlphas[n];
+				bool any = false;
+				for (uint32_t j = 0; j < 8u; j++) {
+					uint32_t py = y + j;
+					int dAlong = (py < innerT) ? (int)(innerT - 1u - py)
+						: (py >= innerB ? (int)(py - innerB) : -1);
+					for (uint32_t dx = 0; dx < 4u; dx++) {
+						uint32_t px = x + dx;
+						uint32_t dOut = isLeft ? (rx - 1u - px) : (px - (rx + rw));
+						uint8_t a = (dAlong >= 0) ? s_shadowStripCorner[dOut][dAlong] : s_shadowLinear[dOut];
+						if (a && fade255 < 255u) a = (uint8_t)Div255Round(a * fade255);
+						alphas[j * 4u + dx] = a;
+						if (a) any = true;
+					}
+				}
+				if (any) {
+					s_workOffs[n] = (uint32_t)TiledOffset(x, y);
+					n++;
+					if (n == kShadowChunkBlocks) flushChunk();
+				}
+			}
+		}
+	};
+
+	collectHStrip(ry - pad, ry, true);
+	collectHStrip(ry + rh, ry + rh + pad, false);
+	collectVStrip(rx - pad, rx, true);
+	collectVStrip(rx + rw, rx + rw + pad, false);
+	flushChunk();
 }
 
 void InitCornerMasks()
@@ -482,6 +647,45 @@ void InitCornerMasks()
 				s_cornerShadow[y * kCornerR + x] = 0u;
 			}
 		}
+	}
+
+	// Precompute straight & corner outer drop-shadow LUTs (zero runtime Isqrt/div)
+	for (uint32_t dOut = 0; dOut < kShadowR; dOut++) {
+		int32_t dist8 = (int32_t)dOut * 8 + 4;
+		if (dist8 < maxD8) {
+			uint32_t u = (uint32_t)(maxD8 - dist8) * 255u / (uint32_t)maxD8;
+			s_shadowLinear[dOut] = (uint8_t)((((u * u) / 255u) * 50u) / 255u);
+		} else {
+			s_shadowLinear[dOut] = 0u;
+		}
+		int32_t qOut8 = r + (int32_t)dOut * 8 + 4;
+		for (uint32_t dAlong = 0; dAlong < kCornerR + kShadowR; dAlong++) {
+			int32_t qAlong8 = (int32_t)dAlong * 8 + 4;
+			int32_t cd8 = (int32_t)Isqrt32((uint32_t)(qAlong8 * qAlong8 + qOut8 * qOut8)) - r;
+			if (cd8 >= 0 && cd8 < maxD8) {
+				uint32_t u = (uint32_t)(maxD8 - cd8) * 255u / (uint32_t)maxD8;
+				s_shadowStripCorner[dOut][dAlong] = (uint8_t)((((u * u) / 255u) * 50u) / 255u);
+			} else {
+				s_shadowStripCorner[dOut][dAlong] = 0u;
+			}
+		}
+	}
+
+	// Precompute 12-bit reciprocal table for fast division-free HDR unpremultiply
+	s_recip255[0] = 0;
+	for (uint32_t a = 1; a < 256u; a++) {
+		s_recip255[a] = (255u * 4096u + (a >> 1)) / a;
+	}
+	RefreshHdrLut1D();
+}
+
+void RefreshHdrLut1D()
+{
+	for (uint32_t v = 0; v < 256u; v++) {
+		uint32_t pq = HdrLut::kLin12ToPq10[HdrLut::kSrgb8ToLin12[v]];
+		g_hdrR[v] = pq;
+		g_hdrG[v] = pq << 10;
+		g_hdrB[v] = (pq << 20) | g_hdrAlphaBits;
 	}
 }
 
