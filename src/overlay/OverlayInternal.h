@@ -93,13 +93,15 @@ constexpr int kToastBlurH       = (int)(kToastH / kBlurStep) + 3;  // 5
 constexpr int kSpeedoBlurW      = (int)(kSpeedoW / kBlurStep) + 3; // 6
 constexpr int kSpeedoBlurH      = (int)(kSpeedoH / kBlurStep) + 3; // 4
 
-// 4 sentinel pixels placed inside blank top margin of panel, toast & speedo
-inline const uint32_t kSentX[4]       = { 120, 320, 520, 720 };
-inline const uint32_t kSentY[4]       = { 8, 8, 8, 8 };
-inline const uint32_t kToastSentX[4]  = { 160, 280, 400, 520 };
-inline const uint32_t kToastSentY[4]  = { 6, 6, 6, 6 };
-inline const uint32_t kSpeedoSentX[4] = { 60, 100, 140, 180 };
-inline const uint32_t kSpeedoSentY[4] = { 6, 6, 6, 6 };
+// Sentinel pixels placed across top, middle & bottom of panel, and top & bottom of toast & speedo
+// so we detect when the GPU has completely finished sweeping the region (0/N matches = clean, N/N = intact).
+inline const uint32_t kSentX[6]       = { 120, 796, 12, 908, 120, 796 };
+inline const uint32_t kSentTopY       = 8;
+inline const uint32_t kSentMidY       = 320;
+inline const uint32_t kToastSentX[4]  = { 160, 520, 160, 520 };
+inline const uint32_t kToastSentY[4]  = { 6, 6, kToastH - 6, kToastH - 6 };
+inline const uint32_t kSpeedoSentX[4] = { 60, 188, 60, 188 };
+inline const uint32_t kSpeedoSentY[4] = { 6, 6, kSpeedoH - 6, kSpeedoH - 6 };
 
 enum FontKind {
 	FONT_MAIN  = 0,
@@ -227,11 +229,26 @@ extern uint32_t* g_speedoCache;
 
 extern uint8_t g_cornerCov[kCornerR * kCornerR];
 extern uint8_t g_cornerRim[kCornerR * kCornerR];
+extern uint32_t g_hdrR[256];
+extern uint32_t g_hdrG[256];
+extern uint32_t g_hdrB[256];
+
+struct DrawStats {
+	uint64_t blurUs;
+	uint64_t cardUs;
+	uint64_t cornersUs;
+	uint64_t promptsUs;
+	uint64_t shadowUs;
+	uint64_t rebuildUs;
+};
 
 extern bool     g_cacheValid;
+extern bool     g_toastCacheValid;
+extern bool     g_speedoCacheValid;
 extern bool     g_closing;
 extern uint64_t g_closeStartMs;
 extern uint32_t g_sentinelPx[2];
+extern uint32_t g_sentBotY[2];
 extern uint32_t g_toastSentPx[2];
 extern uint32_t g_toastSentY[2];
 extern uint32_t g_speedoSentPx[2];
@@ -254,6 +271,18 @@ inline uint64_t NowMs() { return sceKernelGetProcessTime() / 1000; }
 inline char ToUpperCh(char c)
 {
 	return (c >= 'a' && c <= 'z') ? (char)(c - 32) : c;
+}
+
+inline uint8_t OpacityToTintAlpha(int opacity)
+{
+	if (opacity >= 100) return 242u;
+	if (opacity < 20) opacity = 20;
+	if (opacity >= 80) {
+		// 80..100 -> 209..242 (exact match to default 80% = 209)
+		return (uint8_t)(209u + (((uint32_t)(opacity - 80) * 33u + 10u) / 20u));
+	}
+	// 20..80 -> 52..209 (~20%..82% frosted glass tint)
+	return (uint8_t)(52u + (((uint32_t)(opacity - 20) * 157u + 30u) / 60u));
 }
 
 // Dual SDR (RGBA8) / HDR (A2B10G10R10 BT.2020 PQ) pixel codec
@@ -297,20 +326,26 @@ inline void UnpackFbRgb(uint32_t raw, uint32_t* r8, uint32_t* g8, uint32_t* b8)
 	}
 }
 
+inline uint32_t Div255Round(uint32_t v)
+{
+	uint32_t t = v + 128u;
+	return (t + (t >> 8)) >> 8;
+}
+
 inline uint32_t BlendFbPx(uint32_t dstPx, uint32_t srcPx, uint8_t a)
 {
 	if (a == 0) return dstPx;
 	if (a == 255) return srcPx;
 	uint32_t inv = 255u - a;
 	if (g_hdrMode) {
-		uint32_t r = ((dstPx & 0x3FFu) * inv + (srcPx & 0x3FFu) * a + 127u) / 255u;
-		uint32_t g = (((dstPx >> 10) & 0x3FFu) * inv + ((srcPx >> 10) & 0x3FFu) * a + 127u) / 255u;
-		uint32_t b = (((dstPx >> 20) & 0x3FFu) * inv + ((srcPx >> 20) & 0x3FFu) * a + 127u) / 255u;
+		uint32_t r = Div255Round((dstPx & 0x3FFu) * inv + (srcPx & 0x3FFu) * a);
+		uint32_t g = Div255Round(((dstPx >> 10) & 0x3FFu) * inv + ((srcPx >> 10) & 0x3FFu) * a);
+		uint32_t b = Div255Round(((dstPx >> 20) & 0x3FFu) * inv + ((srcPx >> 20) & 0x3FFu) * a);
 		return r | (g << 10) | (b << 20) | g_hdrAlphaBits;
 	}
-	uint8_t r = (uint8_t)(((dstPx & 0xFFu) * inv + (srcPx & 0xFFu) * a + 127u) / 255u);
-	uint8_t g = (uint8_t)((((dstPx >> 8) & 0xFFu) * inv + ((srcPx >> 8) & 0xFFu) * a + 127u) / 255u);
-	uint8_t b = (uint8_t)((((dstPx >> 16) & 0xFFu) * inv + ((srcPx >> 16) & 0xFFu) * a + 127u) / 255u);
+	uint8_t r = (uint8_t)Div255Round((dstPx & 0xFFu) * inv + (srcPx & 0xFFu) * a);
+	uint8_t g = (uint8_t)Div255Round(((dstPx >> 8) & 0xFFu) * inv + ((srcPx >> 8) & 0xFFu) * a);
+	uint8_t b = (uint8_t)Div255Round(((dstPx >> 16) & 0xFFu) * inv + ((srcPx >> 16) & 0xFFu) * a);
 	return PackRgb(r, g, b);
 }
 
@@ -331,12 +366,12 @@ inline uint32_t MakeSentinelFb(uint32_t tag6)
 }
 
 // BlurEngine.cpp
-bool CaptureSmoothBg(uint64_t buffer, uint64_t nowMs);
+bool CaptureSmoothBg(uint64_t buffer, uint64_t nowMs, uint32_t cardH);
 bool CaptureToastBg(uint64_t buffer, uint64_t nowMs, uint32_t toastY);
 bool CaptureSpeedoBg(uint64_t buffer, uint64_t nowMs);
-bool BufferHasSentinel(uint64_t buffer, uint32_t expect);
-bool BufferHasToastSentinel(uint64_t buffer, uint32_t expect, uint32_t toastY);
-bool BufferHasSpeedoSentinel(uint64_t buffer, uint32_t expect);
+int  CountPanelSentinels(uint64_t buffer, uint32_t expect, uint32_t botY);
+int  CountToastSentinels(uint64_t buffer, uint32_t expect, uint32_t toastY);
+int  CountSpeedoSentinels(uint64_t buffer, uint32_t expect);
 
 // Rasterizer.cpp
 uint32_t MeasureText(FontKind fk, const char* s);
@@ -355,20 +390,29 @@ void DrawRoundedRectBandBuf(uint32_t* band, uint8_t* wBand, uint32_t bufW,
 	uint8_t fillR, uint8_t fillG, uint8_t fillB, uint8_t fillA);
 void CompositeBlockGrid(uint32_t* dst32, const uint32_t* fg32, uint32_t bx, uint32_t by,
 	const uint32_t* blurGrid, int blurW, bool useBlur);
-bool CompositePremulOverLive(uint32_t* dst32, const uint32_t* fg32, const volatile uint32_t* cur,
-	bool canRead, uint32_t fade255 = 255);
-void BlendCornerBlockBuf(uint32_t* group, const volatile uint32_t* cur,
+void BlendCornerBlockBuf(uint32_t* group, const uint32_t* cur,
 	uint32_t bx, uint32_t by, uint32_t cardW, uint32_t cardH, uint32_t fade255 = 255, bool drawShadow = true);
+void DrawBatchedCorners(uint64_t buffer, const uint32_t* fbCache, const uint32_t* tileOffs,
+	uint32_t cols, uint32_t cardRows, uint32_t cardW, uint32_t cardH,
+	bool canRead, uint32_t fade255, bool drawShadow);
+void DrawBatchedPrompts(uint64_t buffer, const uint32_t* fgCache, const uint32_t* tileOffs,
+	const uint32_t* activeBlocks, uint32_t activeCount, bool canRead, uint32_t fade255);
 void DrawOuterDropShadow(uint64_t buffer, uint32_t rx, uint32_t ry, uint32_t rw, uint32_t rh, uint32_t fade255 = 255);
 void InitCornerMasks();
+void RefreshHdrLut1D();
 
 // PanelRenderer.cpp
-bool DrawPanel(uint64_t buffer, int bufIdx, bool allowBlur, uint64_t nowMs, uint64_t fseq);
+uint64_t PreparePanelCache();
+uint32_t PanelCacheRev();
+uint32_t PanelCacheCardH();
+bool DrawPanel(uint64_t buffer, int bufIdx, bool allowBlur, uint64_t nowMs, uint64_t fseq, bool isFrontBuf, DrawStats* stats = nullptr);
 
 // HudRenderer.cpp
-bool DrawToast(uint64_t buffer, int bufIdx, uint64_t nowMs, bool allowBlur, bool stacked);
+void PrepareToastCache();
+void PrepareSpeedoCache(int dispSpd, int rawKmh, int mode);
+bool DrawToast(uint64_t buffer, int bufIdx, uint64_t nowMs, bool allowBlur, bool stacked, bool isFrontBuf);
 bool DrawSpeedo(uint64_t buffer, int bufIdx, uint64_t nowMs, uint32_t fade255,
-	int dispSpd, int rawKmh, int mode, bool allowBlur);
+	int dispSpd, int rawKmh, int mode, bool allowBlur, bool isFrontBuf);
 
 } // namespace Detail
 } // namespace Overlay

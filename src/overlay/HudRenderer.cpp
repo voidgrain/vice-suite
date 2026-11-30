@@ -1,7 +1,8 @@
 #include "overlay/OverlayInternal.h"
 #include "overlay/UiAssets.h"
-#include <emmintrin.h>
+#include <smmintrin.h>
 #include <stdio.h>
+#include <string.h>
 
 namespace Overlay {
 
@@ -12,8 +13,12 @@ namespace {
 	uint8_t  s_toastWBand[kToastW * 8];
 	uint32_t s_speedoBand[kSpeedoW * 8];
 	uint8_t  s_speedoWBand[kSpeedoW * 8];
+	alignas(16) uint32_t s_hudFadeChunkCur[64][32];
 
 	int      s_toastCachedOpacity = -1;
+	bool     s_toastCachedBlur = false;
+	bool     s_toastCachedHdr = false;
+	bool     s_toastBuilt = false;
 	uint32_t s_toastSentinel = 0;
 	uint32_t s_toastFadeSentinel = 0;
 	uint32_t s_toastRevSeq = 0;
@@ -21,6 +26,9 @@ namespace {
 	int      s_speedoCachedBar = -1;
 	int      s_speedoCachedMode = -1;
 	int      s_speedoCachedOpacity = -1;
+	bool     s_speedoCachedBlur = false;
+	bool     s_speedoCachedHdr = false;
+	bool     s_speedoBuilt = false;
 	uint32_t s_speedoSentinel = 0;
 	uint32_t s_speedoFadeSentinel = 0;
 
@@ -29,9 +37,7 @@ namespace {
 		if (!g_toastCache) return;
 		const Palette& pal = kPalette;
 
-		uint32_t drop = (opacity < 100) ? (((100u - (uint32_t)opacity) * 76u) / 45u) : 0u;
-		if (drop > 110u) drop = 110u;
-		uint8_t tintA = (uint8_t)(242u - drop);
+		uint8_t tintA = OpacityToTintAlpha(opacity);
 		uint8_t w0 = (uint8_t)(255u - tintA);
 
 		s_toastSentinel = MakeSentinelFb(g_toast.rev % 63u);
@@ -169,20 +175,27 @@ namespace {
 				}
 			}
 
+			bool useBlur = g_toastBlur.captured && opacity < 100;
+			uint32_t tmpFg[32];
 			for (uint32_t bx = 0; bx < kToastCols; bx++) {
-				uint32_t* dst32 = &g_toastCache[(by * kToastCols + bx) * 32u];
 				uint32_t gx = bx * 4u;
 				for (uint32_t j = 0; j < 8; j++) {
 					uint32_t row = j * kToastW + gx;
 					for (uint32_t dx = 0; dx < 4; dx++) {
-						dst32[j * 4 + dx] = (s_toastBand[row + dx] & 0x00FFFFFFu) | ((uint32_t)s_toastWBand[row + dx] << 24);
+						tmpFg[j * 4 + dx] = (s_toastBand[row + dx] & 0x00FFFFFFu) | ((uint32_t)s_toastWBand[row + dx] << 24);
 					}
 				}
+				CompositeBlockGrid(&g_toastCache[(by * kToastCols + bx) * 32u], tmpFg, bx, by,
+					g_toastBlur.out, kToastBlurW, useBlur);
 			}
 		}
 
 		g_toastCachedRev = g_toast.rev;
 		s_toastCachedOpacity = opacity;
+		s_toastCachedBlur = g_toastBlur.captured && opacity < 100;
+		s_toastCachedHdr = g_hdrMode;
+		s_toastBuilt = true;
+		g_toastCacheValid = true;
 	}
 
 	void RebuildSpeedoCache(int dispSpd, int barPx, int mode, int opacity)
@@ -190,9 +203,7 @@ namespace {
 		if (!g_speedoCache) return;
 		const Palette& pal = kPalette;
 
-		uint32_t drop = (opacity < 100) ? (((100u - (uint32_t)opacity) * 76u) / 45u) : 0u;
-		if (drop > 110u) drop = 110u;
-		uint8_t tintA = (uint8_t)(242u - drop);
+		uint8_t tintA = OpacityToTintAlpha(opacity);
 		uint8_t w0 = (uint8_t)(255u - tintA);
 
 		uint32_t tag = (uint32_t)(dispSpd ^ (barPx << 2) ^ (mode << 5)) % 63u;
@@ -252,15 +263,18 @@ namespace {
 					pal.accent[0], pal.accent[1], pal.accent[2], 235);
 			}
 
+			bool useBlur = g_speedoBlur.captured && opacity < 100;
+			uint32_t tmpFg[32];
 			for (uint32_t bx = 0; bx < kSpeedoCols; bx++) {
-				uint32_t* dst32 = &g_speedoCache[(by * kSpeedoCols + bx) * 32u];
 				uint32_t gx = bx * 4u;
 				for (uint32_t j = 0; j < 8; j++) {
 					uint32_t row = j * kSpeedoW + gx;
 					for (uint32_t dx = 0; dx < 4; dx++) {
-						dst32[j * 4 + dx] = (s_speedoBand[row + dx] & 0x00FFFFFFu) | ((uint32_t)s_speedoWBand[row + dx] << 24);
+						tmpFg[j * 4 + dx] = (s_speedoBand[row + dx] & 0x00FFFFFFu) | ((uint32_t)s_speedoWBand[row + dx] << 24);
 					}
 				}
+				CompositeBlockGrid(&g_speedoCache[(by * kSpeedoCols + bx) * 32u], tmpFg, bx, by,
+					g_speedoBlur.out, kSpeedoBlurW, useBlur);
 			}
 		}
 
@@ -268,25 +282,112 @@ namespace {
 		s_speedoCachedBar = barPx;
 		s_speedoCachedMode = mode;
 		s_speedoCachedOpacity = opacity;
+		s_speedoCachedBlur = g_speedoBlur.captured && opacity < 100;
+		s_speedoCachedHdr = g_hdrMode;
+		s_speedoBuilt = true;
+		g_speedoCacheValid = true;
+	}
+
+	void BlitHudInterior(uint8_t* dst, const uint32_t* fbCache, const uint32_t* tileOffs,
+		uint32_t cols, uint32_t rows, uint32_t cornerR, bool canRead, uint32_t fade255)
+	{
+		const uint32_t kCornerCols = (cornerR + 3u) / 4u;
+		const uint32_t kCornerRows = (cornerR + 7u) / 8u;
+		if (fade255 == 255u) {
+			for (uint32_t by = 0; by < rows; by++) {
+				bool yCorner = (by < kCornerRows || by + kCornerRows >= rows);
+				uint32_t bxStart = yCorner ? kCornerCols : 0u;
+				uint32_t bxEnd   = yCorner ? (cols - kCornerCols) : cols;
+				uint32_t rowBase = by * cols;
+				for (uint32_t bx = bxStart; bx < bxEnd; bx++) {
+					uint32_t blkIdx = rowBase + bx;
+					__m128i* d = (__m128i*)(dst + tileOffs[blkIdx]);
+					const __m128i* s = (const __m128i*)&fbCache[blkIdx * 32u];
+					_mm_stream_si128(d + 0, _mm_load_si128(s + 0));
+					_mm_stream_si128(d + 1, _mm_load_si128(s + 1));
+					_mm_stream_si128(d + 2, _mm_load_si128(s + 2));
+					_mm_stream_si128(d + 3, _mm_load_si128(s + 3));
+					_mm_stream_si128(d + 4, _mm_load_si128(s + 4));
+					_mm_stream_si128(d + 5, _mm_load_si128(s + 5));
+					_mm_stream_si128(d + 6, _mm_load_si128(s + 6));
+					_mm_stream_si128(d + 7, _mm_load_si128(s + 7));
+				}
+			}
+			return;
+		}
+		for (uint32_t by = 0; by < rows; by++) {
+			bool yCorner = (by < kCornerRows || by + kCornerRows >= rows);
+			uint32_t bxStart = yCorner ? kCornerCols : 0u;
+			uint32_t bxEnd   = yCorner ? (cols - kCornerCols) : cols;
+			uint32_t rowBase = by * cols;
+			if (canRead) {
+				for (uint32_t bxBase = bxStart; bxBase < bxEnd; bxBase += 64u) {
+					uint32_t cnt = bxEnd - bxBase;
+					if (cnt > 64u) cnt = 64u;
+					for (uint32_t i = 0; i < cnt; i++) {
+						const __m128i* cs = (const __m128i*)(dst + tileOffs[rowBase + bxBase + i]);
+						__m128i* cd = (__m128i*)s_hudFadeChunkCur[i];
+						for (int k = 0; k < 8; k++) cd[k] = _mm_stream_load_si128((__m128i*)(cs + k));
+					}
+					for (uint32_t i = 0; i < cnt; i++) {
+						const uint32_t* fb = &fbCache[(rowBase + bxBase + i) * 32u];
+						uint32_t* cur = s_hudFadeChunkCur[i];
+						for (uint32_t p = 0; p < 32u; p++) {
+							cur[p] = BlendFbPx(cur[p], fb[p], (uint8_t)fade255);
+						}
+					}
+					for (uint32_t i = 0; i < cnt; i++) {
+						__m128i* d = (__m128i*)(dst + tileOffs[rowBase + bxBase + i]);
+						const __m128i* s = (const __m128i*)s_hudFadeChunkCur[i];
+						for (int k = 0; k < 8; k++) _mm_stream_si128(d + k, _mm_load_si128(s + k));
+					}
+				}
+			} else {
+				for (uint32_t bx = bxStart; bx < bxEnd; bx++) {
+					uint32_t blkIdx = rowBase + bx;
+					__m128i* d = (__m128i*)(dst + tileOffs[blkIdx]);
+					const __m128i* s = (const __m128i*)&fbCache[blkIdx * 32u];
+					for (int k = 0; k < 8; k++) _mm_stream_si128(d + k, _mm_load_si128(s + k));
+				}
+			}
+		}
 	}
 }
 
 namespace Detail {
-	bool DrawToast(uint64_t buffer, int bufIdx, uint64_t nowMs, bool allowBlur, bool stacked)
+	void PrepareToastCache()
+	{
+		if (!g_toastCache || g_toast.untilMs == 0) return;
+		int opacity = PinStore::GetOpacity();
+		bool wantBlur = g_toastBlur.captured && opacity < 100;
+		if (!g_toastCacheValid || g_toastCachedRev != g_toast.rev || s_toastCachedOpacity != opacity ||
+			s_toastCachedBlur != wantBlur || s_toastCachedHdr != g_hdrMode) {
+			RebuildToastCache(opacity);
+		}
+	}
+
+	void PrepareSpeedoCache(int dispSpd, int rawKmh, int mode)
+	{
+		if (!g_speedoCache) return;
+		int opacity = PinStore::GetOpacity();
+		int barPx = (rawKmh * 192) / 240;
+		if (barPx < 0) barPx = 0;
+		if (barPx > 192) barPx = 192;
+		bool wantBlur = g_speedoBlur.captured && opacity < 100;
+		if (!g_speedoCacheValid || dispSpd != g_speedoCachedVal || barPx != s_speedoCachedBar ||
+			mode != s_speedoCachedMode || opacity != s_speedoCachedOpacity ||
+			s_speedoCachedBlur != wantBlur || s_speedoCachedHdr != g_hdrMode) {
+			RebuildSpeedoCache(dispSpd, barPx, mode, opacity);
+		}
+	}
+
+	bool DrawToast(uint64_t buffer, int bufIdx, uint64_t nowMs, bool allowBlur, bool stacked, bool isFrontBuf)
 	{
 		if (!g_toastCache || nowMs >= g_toast.untilMs) return false;
 		int opacity = PinStore::GetOpacity();
-		if (g_toastCachedRev != g_toast.rev || s_toastCachedOpacity != opacity) {
-			RebuildToastCache(opacity);
-		}
 
 		const uint32_t toastY = stacked ? kToastStackedY : kToastY;
 		const uint32_t* tileOffs = stacked ? g_toastStackedTileOffs : g_toastTileOffs;
-		static bool s_lastStacked = false;
-		if (stacked != s_lastStacked) {
-			s_lastStacked = stacked;
-			g_toastBlur.Reset();
-		}
 
 		uint32_t fade255 = 255u;
 		if (!g_toast.skipFadeIn && nowMs >= g_toast.startMs) {
@@ -302,73 +403,47 @@ namespace Detail {
 			uint32_t outA = (uint32_t)((rem * 255u) / kToastFadeMs);
 			if (outA < fade255) fade255 = outA;
 		}
+		if (fade255 == 0) return false;
 
 		bool canRead = (bufIdx >= 0 && bufIdx < 2 && g_readable[bufIdx]);
-		bool hasPrevToast = canRead && g_toastSentPx[bufIdx] != 0 &&
-			g_toastSentY[bufIdx] == toastY &&
-			BufferHasToastSentinel(buffer, g_toastSentPx[bufIdx], toastY);
-		if (hasPrevToast) {
-			if (fade255 < 255u || g_toastSentPx[bufIdx] == s_toastSentinel) return false;
+		int matches = (canRead && g_toastSentPx[bufIdx] != 0 && g_toastSentY[bufIdx] == toastY)
+			? CountToastSentinels(buffer, g_toastSentPx[bufIdx], toastY) : 0;
+		if (!isFrontBuf && matches >= 2 && matches < 4) return false;
+		bool allIntact = (matches == 4);
+		bool hasPrevToast = (matches >= 3);
+		if (s_toastBuilt && s_toastCachedHdr == g_hdrMode && allIntact &&
+			(fade255 < 255u || g_toastSentPx[bufIdx] == s_toastSentinel)) {
+			return false;
 		}
 
 		bool capturedNow = false;
+		bool hadBlurBefore = g_toastBlur.captured;
 		if (allowBlur && canRead && opacity < 100 && !hasPrevToast) {
 			capturedNow = CaptureToastBg(buffer, nowMs, toastY);
+			if (capturedNow) g_toastCacheValid = false;
 		}
 
-		if (canRead && !hasPrevToast) {
-			DrawOuterDropShadow(buffer, kToastX, toastY, kToastW, kToastH, fade255);
-		}
+		bool mustBuildNow = (!s_toastBuilt) || (s_toastCachedHdr != g_hdrMode) ||
+			(!hadBlurBefore && g_toastBlur.captured && opacity < 100);
+		if (mustBuildNow) RebuildToastCache(opacity);
 
-		bool useBlur = g_toastBlur.captured && opacity < 100;
-		const uint32_t kCornerCols = (kToastR + 3u) / 4u;
-		const uint32_t kCornerRows = (kToastR + 7u) / 8u;
 		const uint32_t stampSent = (fade255 == 255u) ? s_toastSentinel : s_toastFadeSentinel;
-		const bool skipDirtyToastCorners = hasPrevToast && fade255 == 255u &&
+		const bool skipDirtyToastCorners = allIntact && fade255 == 255u &&
 			bufIdx >= 0 && bufIdx < 2 && g_toastSentPx[bufIdx] != s_toastFadeSentinel;
 
 		uint8_t* dst = (uint8_t*)buffer;
-		uint32_t group[32];
-		const uint32_t* fg = g_toastCache;
-
-		for (uint32_t by = 0; by < kToastRows; by++) {
-			bool yCorner = (by < kCornerRows || by >= kToastRows - kCornerRows);
-			for (uint32_t bx = 0; bx < kToastCols; bx++, fg += 32) {
-				bool isCorner = yCorner && (bx < kCornerCols || bx >= kToastCols - kCornerCols);
-				if (skipDirtyToastCorners && isCorner) continue;
-				uint8_t* blkPtr = dst + tileOffs[by * kToastCols + bx];
-				CompositeBlockGrid(group, fg, bx, by, g_toastBlur.out, kToastBlurW, useBlur);
-
-				if (fade255 == 255u) {
-					if (canRead && isCorner) {
-						BlendCornerBlockBuf(group, (const volatile uint32_t*)blkPtr, bx, by, kToastW, kToastH, 255u, !hasPrevToast);
-					}
-				} else if (canRead) {
-					if (isCorner) {
-						BlendCornerBlockBuf(group, (const volatile uint32_t*)blkPtr, bx, by, kToastW, kToastH, fade255, !hasPrevToast);
-					} else {
-						uint32_t curBuf[32];
-						const __m128i* cs = (const __m128i*)blkPtr;
-						__m128i* cd = (__m128i*)curBuf;
-						for (int k = 0; k < 8; k++) _mm_storeu_si128(cd + k, _mm_loadu_si128(cs + k));
-						for (uint32_t idx = 0; idx < 32u; idx++) {
-							group[idx] = BlendFbPx(curBuf[idx], group[idx], (uint8_t)fade255);
-						}
-					}
-				}
-				if (by == 0 && stampSent) {
-					uint32_t x0 = bx * 4u;
-					for (int si = 0; si < 4; si++) {
-						if (kToastSentX[si] >= x0 && kToastSentX[si] < x0 + 4u) {
-							group[kToastSentY[si] * 4u + (kToastSentX[si] - x0)] = stampSent;
-						}
-					}
-				}
-
-				__m128i* d = (__m128i*)blkPtr;
-				const __m128i* src = (const __m128i*)group;
-				for (int k = 0; k < 8; k++) _mm_stream_si128(d + k, _mm_loadu_si128(src + k));
+		BlitHudInterior(dst, g_toastCache, tileOffs, kToastCols, kToastRows, kToastR, canRead, fade255);
+		if (!skipDirtyToastCorners) {
+			DrawBatchedCorners(buffer, g_toastCache, tileOffs, kToastCols, kToastRows,
+				kToastW, kToastH, canRead, fade255, !hasPrevToast);
+		}
+		if (stampSent) {
+			for (int si = 0; si < 4; si++) {
+				*(volatile uint32_t*)(dst + TiledOffset(kToastX + kToastSentX[si], toastY + kToastSentY[si])) = stampSent;
 			}
+		}
+		if (canRead && !hasPrevToast) {
+			DrawOuterDropShadow(buffer, kToastX, toastY, kToastW, kToastH, fade255);
 		}
 
 		if (bufIdx >= 0 && bufIdx < 2) {
@@ -379,7 +454,7 @@ namespace Detail {
 	}
 
 	bool DrawSpeedo(uint64_t buffer, int bufIdx, uint64_t nowMs, uint32_t fade255,
-		int dispSpd, int rawKmh, int mode, bool allowBlur)
+		int dispSpd, int rawKmh, int mode, bool allowBlur, bool isFrontBuf)
 	{
 		if (!g_speedoCache || fade255 == 0) return false;
 		int opacity = PinStore::GetOpacity();
@@ -387,73 +462,45 @@ namespace Detail {
 		if (barPx < 0) barPx = 0;
 		if (barPx > 192) barPx = 192;
 
-		if (dispSpd != g_speedoCachedVal || barPx != s_speedoCachedBar ||
-			mode != s_speedoCachedMode || opacity != s_speedoCachedOpacity) {
-			RebuildSpeedoCache(dispSpd, barPx, mode, opacity);
-		}
-
 		bool canRead = (bufIdx >= 0 && bufIdx < 2 && g_readable[bufIdx]);
-		bool hasPrev = canRead && g_speedoSentPx[bufIdx] != 0 &&
-			BufferHasSpeedoSentinel(buffer, g_speedoSentPx[bufIdx]);
-		if (hasPrev) {
-			if (fade255 < 255u || g_speedoSentPx[bufIdx] == s_speedoSentinel) return false;
+		int matches = (canRead && g_speedoSentPx[bufIdx] != 0)
+			? CountSpeedoSentinels(buffer, g_speedoSentPx[bufIdx]) : 0;
+		if (!isFrontBuf && matches >= 2 && matches < 4) return false;
+		bool allIntact = (matches == 4);
+		bool hasPrev = (matches >= 3);
+		if (s_speedoBuilt && s_speedoCachedHdr == g_hdrMode && allIntact &&
+			(fade255 < 255u || g_speedoSentPx[bufIdx] == s_speedoSentinel)) {
+			return false;
 		}
 
 		bool capturedNow = false;
+		bool hadBlurBefore = g_speedoBlur.captured;
 		if (allowBlur && canRead && opacity < 100 && !hasPrev) {
 			capturedNow = CaptureSpeedoBg(buffer, nowMs);
+			if (capturedNow) g_speedoCacheValid = false;
 		}
 
-		if (canRead && !hasPrev) {
-			DrawOuterDropShadow(buffer, kSpeedoX, kSpeedoY, kSpeedoW, kSpeedoH, fade255);
-		}
+		bool mustBuildNow = (!s_speedoBuilt) || (s_speedoCachedHdr != g_hdrMode) ||
+			(!hadBlurBefore && g_speedoBlur.captured && opacity < 100);
+		if (mustBuildNow) RebuildSpeedoCache(dispSpd, barPx, mode, opacity);
 
-		bool useBlur = g_speedoBlur.captured && opacity < 100;
-		const uint32_t kCornerCols = (kSpeedoR + 3u) / 4u;
-		const uint32_t kCornerRows = (kSpeedoR + 7u) / 8u;
 		const uint32_t stampSent = (fade255 == 255u) ? s_speedoSentinel : s_speedoFadeSentinel;
-		const bool skipDirtySpeedoCorners = hasPrev && fade255 == 255u &&
+		const bool skipDirtySpeedoCorners = allIntact && fade255 == 255u &&
 			bufIdx >= 0 && bufIdx < 2 && g_speedoSentPx[bufIdx] != s_speedoFadeSentinel;
 
 		uint8_t* dst = (uint8_t*)buffer;
-		uint32_t group[32];
-		const uint32_t* fg = g_speedoCache;
-
-		for (uint32_t by = 0; by < kSpeedoRows; by++) {
-			bool yCorner = (by < kCornerRows || by >= kSpeedoRows - kCornerRows);
-			for (uint32_t bx = 0; bx < kSpeedoCols; bx++, fg += 32) {
-				bool isCorner = yCorner && (bx < kCornerCols || bx >= kSpeedoCols - kCornerCols);
-				if (skipDirtySpeedoCorners && isCorner) continue;
-				uint8_t* blkPtr = dst + g_speedoTileOffs[by * kSpeedoCols + bx];
-				CompositeBlockGrid(group, fg, bx, by, g_speedoBlur.out, kSpeedoBlurW, useBlur);
-
-				if (fade255 == 255u) {
-					if (canRead && isCorner) {
-						BlendCornerBlockBuf(group, (const volatile uint32_t*)blkPtr, bx, by, kSpeedoW, kSpeedoH, 255u, !hasPrev);
-					}
-				} else if (canRead) {
-					const volatile uint32_t* cur = (const volatile uint32_t*)blkPtr;
-					if (isCorner) {
-						BlendCornerBlockBuf(group, cur, bx, by, kSpeedoW, kSpeedoH, fade255, !hasPrev);
-					} else {
-						for (uint32_t idx = 0; idx < 32u; idx++) {
-							group[idx] = BlendFbPx(cur[idx], group[idx], (uint8_t)fade255);
-						}
-					}
-				}
-				if (by == 0 && stampSent) {
-					uint32_t x0 = bx * 4u;
-					for (int si = 0; si < 4; si++) {
-						if (kSpeedoSentX[si] >= x0 && kSpeedoSentX[si] < x0 + 4u) {
-							group[kSpeedoSentY[si] * 4u + (kSpeedoSentX[si] - x0)] = stampSent;
-						}
-					}
-				}
-
-				__m128i* d = (__m128i*)blkPtr;
-				const __m128i* src = (const __m128i*)group;
-				for (int k = 0; k < 8; k++) _mm_stream_si128(d + k, _mm_loadu_si128(src + k));
+		BlitHudInterior(dst, g_speedoCache, g_speedoTileOffs, kSpeedoCols, kSpeedoRows, kSpeedoR, canRead, fade255);
+		if (!skipDirtySpeedoCorners) {
+			DrawBatchedCorners(buffer, g_speedoCache, g_speedoTileOffs, kSpeedoCols, kSpeedoRows,
+				kSpeedoW, kSpeedoH, canRead, fade255, !hasPrev);
+		}
+		if (stampSent) {
+			for (int si = 0; si < 4; si++) {
+				*(volatile uint32_t*)(dst + TiledOffset(kSpeedoX + kSpeedoSentX[si], kSpeedoY + kSpeedoSentY[si])) = stampSent;
 			}
+		}
+		if (canRead && !hasPrev) {
+			DrawOuterDropShadow(buffer, kSpeedoX, kSpeedoY, kSpeedoW, kSpeedoH, fade255);
 		}
 
 		if (bufIdx >= 0 && bufIdx < 2) g_speedoSentPx[bufIdx] = stampSent;
@@ -476,7 +523,7 @@ void ShowToast(const char* title, const char* subtitle, uint8_t menuIcon, bool a
 	g_toast.rev = ++s_toastRevSeq;
 	g_toast.startMs = now;
 	g_toast.untilMs = now + kToastDurationMs;
-	if (!wasLive) g_toastBlur.Reset();
+	if (!wasLive) { g_toastBlur.Reset(); s_toastBuilt = false; }
 }
 
 void ShowWelcomeToast(const char* name, const char* credit, uint32_t durationMs)
@@ -494,7 +541,7 @@ void ShowWelcomeToast(const char* name, const char* credit, uint32_t durationMs)
 	g_toast.rev = ++s_toastRevSeq;
 	g_toast.startMs = now;
 	g_toast.untilMs = now + (durationMs ? (uint64_t)durationMs : 6000ull);
-	if (!wasLive) g_toastBlur.Reset();
+	if (!wasLive) { g_toastBlur.Reset(); s_toastBuilt = false; }
 }
 
 void ShowTrackerPromptToast(const char* title, uint32_t durationMs)
@@ -512,7 +559,7 @@ void ShowTrackerPromptToast(const char* title, uint32_t durationMs)
 	g_toast.rev = ++s_toastRevSeq;
 	g_toast.startMs = now;
 	g_toast.untilMs = now + (durationMs ? (uint64_t)durationMs : 5000ull);
-	if (!wasLive) g_toastBlur.Reset();
+	if (!wasLive) { g_toastBlur.Reset(); s_toastBuilt = false; }
 }
 
 void DismissTrackerPromptToast()

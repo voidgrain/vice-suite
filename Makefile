@@ -12,7 +12,7 @@ GIT_SHA   := $(shell git rev-parse --short HEAD 2>/dev/null || echo dev)
 GIT_DIRTY := $(shell git rev-parse --is-inside-work-tree >/dev/null 2>&1 && (git diff --quiet 2>/dev/null && git diff --cached --quiet 2>/dev/null || echo -dirty))
 FULL_VER  := v$(SEMVER)+$(GIT_SHA)$(GIT_DIRTY)
 
-CXXFLAGS := --target=x86_64-unknown-freebsd13 -std=c++17 -fPIC -O2 -Wall -Wextra \
+CXXFLAGS := --target=x86_64-unknown-freebsd13 -msse4.1 -std=c++17 -fPIC -O2 -Wall -Wextra \
             -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics \
             -fno-builtin -nostdinc++ -Iinclude -Isrc -Ibuild -isystem $(LLVM_INC)
 

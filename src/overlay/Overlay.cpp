@@ -29,11 +29,17 @@ namespace Detail {
 
 	uint8_t g_cornerCov[kCornerR * kCornerR];
 	uint8_t g_cornerRim[kCornerR * kCornerR];
+	uint32_t g_hdrR[256] = {};
+	uint32_t g_hdrG[256] = {};
+	uint32_t g_hdrB[256] = {};
 
 	bool     g_cacheValid = false;
+	bool     g_toastCacheValid = false;
+	bool     g_speedoCacheValid = false;
 	bool     g_closing = false;
 	uint64_t g_closeStartMs = 0;
 	uint32_t g_sentinelPx[2] = {};
+	uint32_t g_sentBotY[2] = { kMaxCardH - 8u, kMaxCardH - 8u };
 	uint32_t g_toastSentPx[2] = {};
 	uint32_t g_toastSentY[2] = { kToastY, kToastY };
 	uint32_t g_speedoSentPx[2] = {};
@@ -61,14 +67,27 @@ namespace {
 	std::atomic<int32_t> s_handle{-1};
 	uint32_t s_handleProbedLog = 0;
 	int32_t  s_activeHandle = -1;
-	bool     s_ready = false, s_failed = false, s_dcbSynced = false;
+	bool     s_ready = false, s_failed = false, s_dcbSynced = false, s_hwFlipSynced = false;
 	bool     s_hdrProbedOnce = false;
 	uint8_t  s_hdrMismatchStreak = 0;
 	uint64_t s_lastHdrProbeMs = 0;
-	uint64_t s_startMs = 0, s_lastDrawMs = 0, s_lastBlurMs = 0;
-	uint64_t s_lastDcbSeq = 0, s_lastDcbFlipMs = 0;
+	uint64_t s_startMs = 0, s_lastBlurMs = 0;
 	uint64_t s_lastToastBlurMs = 0, s_lastSpeedoBlurMs = 0;
+	uint64_t s_toastHiddenSinceMs = 0, s_panelHiddenSinceMs = 0;
 	int64_t  s_lastFlip = -1;
+	uint64_t s_lastFlipMs = 0;
+	uint64_t s_lastVblankUs = 0;
+	uint64_t s_flipPeriodUs = 33333u;
+	bool     s_overlayActive = false;
+	uint32_t s_lastFlipPanelRev = 0, s_lastFlipCardH = 0, s_lastFlipToastRev = 0;
+	uint64_t s_preDrawnFlip = 0;
+	bool     s_prePanel = false, s_preToast = false, s_preSpeedo = false;
+	uint32_t s_lastBackPanelRev = 0, s_lastBackCardH = 0, s_lastBackToastRev = 0;
+	uint32_t s_panelDiagCount = 0, s_panelDiagPreHits = 0;
+	uint32_t s_panelDiagGcQMask = 0, s_panelDiagPendMask = 0;
+	uint32_t s_panelDiagRebCnt = 0;
+	uint64_t s_panelDiagWakeSum = 0;
+	DrawStats s_panelDiagStats = {};
 	int      s_speedoAlpha = 0;
 	uint64_t s_speedoAlphaMs = 0;
 
@@ -131,7 +150,10 @@ namespace {
 
 		g_hdrMode = wantHdr;
 		g_hdrAlphaBits = wantAlpha;
+		RefreshHdrLut1D();
 		g_cacheValid = false;
+		g_toastCacheValid = false;
+		g_speedoCacheValid = false;
 		g_panelBlur.Reset();
 		g_toastBlur.Reset();
 		g_speedoBlur.Reset();
@@ -182,6 +204,7 @@ namespace {
 		g_speedoCache = (uint32_t*)Runtime::AllocAnon((size_t)kSpeedoW * kSpeedoH * 4u);
 
 		SceVideoOutFlipStatus st;
+		memset(&st, 0, sizeof(st));
 		s_activeHandle = s_handle.load();
 		if (s_activeHandle < 0 && sceVideoOutGetFlipStatus(kKnownHandle, &st) == 0) s_activeHandle = kKnownHandle;
 		Log("overlay: buffers %llx %llx (rw=%d/%d), handle %d, cache=%p toast=%p",
@@ -194,6 +217,16 @@ namespace {
 void Start()
 {
 	s_startMs = NowMs();
+}
+
+bool NearVblank()
+{
+	if (!s_overlayActive || !s_hwFlipSynced || !s_lastVblankUs) return false;
+	uint64_t nowUs = sceKernelGetProcessTime();
+	if (nowUs < s_lastVblankUs) return false;
+	uint64_t el = nowUs - s_lastVblankUs;
+	uint64_t guardStart = (s_flipPeriodUs > 4500u) ? (s_flipPeriodUs - 4500u) : 0u;
+	return el >= guardStart && el < s_flipPeriodUs + 4000u;
 }
 
 void Poll()
@@ -211,8 +244,20 @@ void Poll()
 
 	uint64_t now = NowMs();
 	ProbeHdrFormat(now);
+	int curOpacity = PinStore::GetOpacity();
+	if (curOpacity >= 100) {
+		if (g_panelBlur.captured) { g_panelBlur.Reset(); g_cacheValid = false; }
+		if (g_toastBlur.captured) { g_toastBlur.Reset(); g_toastCacheValid = false; }
+		if (g_speedoBlur.captured) { g_speedoBlur.Reset(); g_speedoCacheValid = false; }
+	}
+
 	bool toastLive = (g_toast.untilMs > 0 && now < g_toast.untilMs);
-	if (!toastLive && g_toastBlur.captured) g_toastBlur.Reset();
+	if (toastLive) {
+		s_toastHiddenSinceMs = 0;
+	} else if (g_toastBlur.captured) {
+		if (!s_toastHiddenSinceMs) s_toastHiddenSinceMs = now;
+		else if (now - s_toastHiddenSinceMs >= 250u) g_toastBlur.Reset();
+	}
 
 	int speedoMode = PinStore::GetSpeedoMode();
 	Engine::Status engSt = Engine::GetStatus();
@@ -242,33 +287,198 @@ void Poll()
 	if (g_closing && (now >= g_closeStartMs + kPanelFadeOutMs)) {
 		g_closing = false;
 		g_openStartMs = 0;
-		g_panelBlur.Reset();
 		g_cacheValid = false;
 	}
 	bool panelLive = g_snap.open || g_closing;
+	if (panelLive) {
+		s_panelHiddenSinceMs = 0;
+	} else if (g_panelBlur.captured) {
+		if (!s_panelHiddenSinceMs) s_panelHiddenSinceMs = now;
+		else if (now - s_panelHiddenSinceMs >= 250u) g_panelBlur.Reset();
+	}
 
-	if (!panelLive && !toastLive && !speedoLive) return;
+	if (!panelLive && !toastLive && !speedoLive) {
+		s_overlayActive = false;
+		PreparePanelCache();
+		return;
+	}
+	s_overlayActive = true;
 
 	if (s_activeHandle < 0) s_activeHandle = s_handle.load();
 	SceVideoOutFlipStatus st;
+	memset(&st, 0, sizeof(st));
 	if (s_activeHandle >= 0 && sceVideoOutGetFlipStatus(s_activeHandle, &st) == 0) {
-		if ((int64_t)st.count == s_lastFlip) return;
-		s_lastFlip = (int64_t)st.count;
 		int cur = st.currentBuffer;
-		if (cur >= 0 && cur < 2 && g_writable[cur]) {
-			if (panelLive) DrawPanel(g_buffers[cur], cur, true, now, (uint64_t)st.count);
-			if (toastLive) DrawToast(g_buffers[cur], cur, now, true, speedoLive);
-			if (speedoLive) DrawSpeedo(g_buffers[cur], cur, now, (uint32_t)s_speedoAlpha, dispSpd, rawKmh, speedoMode, true);
+		if (cur != 0 && cur != 1) return;
+		int back = 1 - cur;
+		bool newFlip = ((int64_t)st.count != s_lastFlip);
+		uint64_t nowUs = sceKernelGetProcessTime();
+		if (!s_hwFlipSynced) {
+			s_hwFlipSynced = true;
+			Log("overlay: flip-synced via GetFlipStatus (handle=0x%x cur=%d count=%llu gcQ=%d pend=%d)",
+				(unsigned)s_activeHandle, cur, (unsigned long long)st.count, st.gcQueueNum, st.flipPendingNum);
+		}
+		if (panelLive && s_panelDiagCount < 90u) {
+			if (st.gcQueueNum >= 0 && st.gcQueueNum < 16) s_panelDiagGcQMask |= (1u << st.gcQueueNum);
+			if (st.flipPendingNum >= 0 && st.flipPendingNum < 16) s_panelDiagPendMask |= (1u << st.flipPendingNum);
+		}
+
+		// Record whether the newly-flipped front buffer `cur` was ALREADY pre-composited before VBlank
+		bool curPanelPre  = (s_preDrawnFlip == st.count && s_prePanel);
+		bool curToastPre  = (s_preDrawnFlip == st.count && s_preToast);
+		bool curSpeedoPre = (s_preDrawnFlip == st.count && s_preSpeedo);
+		if (newFlip) {
+			uint64_t vbUs = (st.processTime > 0 && nowUs >= st.processTime && (nowUs - st.processTime) < 100000u)
+				? st.processTime : nowUs;
+			if (s_lastVblankUs > 0 && vbUs > s_lastVblankUs) {
+				uint64_t per = vbUs - s_lastVblankUs;
+				if (per >= 15000u && per <= 40000u) {
+					s_flipPeriodUs = (s_flipPeriodUs * 7u + per) >> 3;
+				}
+			}
+			uint64_t wakeUs = (nowUs >= vbUs) ? (nowUs - vbUs) : 0u;
+			s_lastVblankUs = vbUs;
+			s_lastFlip = (int64_t)st.count;
+			s_lastFlipMs = now;
+			if (curPanelPre) {
+				s_lastFlipPanelRev = s_lastBackPanelRev;
+				s_lastFlipCardH = s_lastBackCardH;
+			}
+			if (curToastPre) s_lastFlipToastRev = s_lastBackToastRev;
+
+			if (panelLive && s_panelDiagCount < 90u) {
+				if (curPanelPre) s_panelDiagPreHits++;
+				s_panelDiagWakeSum += wakeUs;
+				s_panelDiagCount++;
+				if (s_panelDiagCount == 90u) {
+					uint64_t avgWake = s_panelDiagWakeSum / 90u;
+					uint64_t avgBlur = s_panelDiagStats.blurUs / 90u;
+					uint64_t avgCard = s_panelDiagStats.cardUs / 90u;
+					uint64_t avgCrn  = s_panelDiagStats.cornersUs / 90u;
+					uint64_t avgPrm  = s_panelDiagStats.promptsUs / 90u;
+					uint64_t avgShd  = s_panelDiagStats.shadowUs / 90u;
+					uint64_t avgReb  = s_panelDiagRebCnt ? (s_panelDiagStats.rebuildUs / s_panelDiagRebCnt) : 0u;
+					Log("overlay: panel stats (90): pre=%u/90 wake=%llu blur=%llu card=%llu crn=%llu prm=%llu shd=%llu reb=%llu(%u) gcQ=0x%x pend=0x%x",
+						(unsigned)s_panelDiagPreHits, (unsigned long long)avgWake,
+						(unsigned long long)avgBlur, (unsigned long long)avgCard,
+						(unsigned long long)avgCrn, (unsigned long long)avgPrm,
+						(unsigned long long)avgShd, (unsigned long long)avgReb, (unsigned)s_panelDiagRebCnt,
+						(unsigned)s_panelDiagGcQMask, (unsigned)s_panelDiagPendMask);
+				}
+			}
+		}
+
+		uint64_t sinceVbUs = (nowUs >= s_lastVblankUs) ? (nowUs - s_lastVblankUs) : 0u;
+		DrawStats* diagPtr = (panelLive && s_panelDiagCount < 90u) ? &s_panelDiagStats : nullptr;
+
+		// Phase 1 (PREFERRED when GPU finishes early): Composite onto GPU-finished OFF-SCREEN back buffer BEFORE VBlank.
+		bool backReady = (st.gcQueueNum == 0 && st.flipPendingNum > 0 && g_writable[back]);
+		uint64_t nextFlipCount = st.count + 1u;
+		bool blittedNow = false;
+		if (backReady) {
+			if (s_preDrawnFlip != nextFlipCount) {
+				s_preDrawnFlip = nextFlipCount;
+				s_prePanel = false;
+				s_preToast = false;
+				s_preSpeedo = false;
+			}
+			bool wantBackPanel  = panelLive  && (!s_prePanel  || g_snap.rev != s_lastBackPanelRev);
+			bool wantBackToast  = toastLive  && (!s_preToast  || g_toast.rev != s_lastBackToastRev);
+			bool wantBackSpeedo = speedoLive && (!s_preSpeedo);
+			if (wantBackPanel || wantBackToast || wantBackSpeedo) {
+				bool allowBlur       = (!g_panelBlur.captured)  || (now - s_lastBlurMs >= 100);
+				bool allowToastBlur  = (!g_toastBlur.captured)  || (now - s_lastToastBlurMs >= 100);
+				bool allowSpeedoBlur = (!g_speedoBlur.captured) || (now - s_lastSpeedoBlurMs >= 100);
+				if (wantBackPanel) {
+					if (DrawPanel(g_buffers[back], back, !s_prePanel && allowBlur, now, nextFlipCount, false, diagPtr)) {
+						s_lastBlurMs = now;
+					}
+					s_prePanel = true;
+					s_lastBackPanelRev = PanelCacheRev();
+					s_lastBackCardH = PanelCacheCardH();
+				}
+				if (wantBackToast) {
+					if (DrawToast(g_buffers[back], back, now, !s_preToast && allowToastBlur, speedoLive, false)) {
+						s_lastToastBlurMs = now;
+					}
+					s_preToast = true;
+					s_lastBackToastRev = g_toast.rev;
+				}
+				if (wantBackSpeedo) {
+					if (DrawSpeedo(g_buffers[back], back, now, (uint32_t)s_speedoAlpha, dispSpd, rawKmh, speedoMode,
+						allowSpeedoBlur, false)) {
+						s_lastSpeedoBlurMs = now;
+					}
+					s_preSpeedo = true;
+				}
+				_mm_sfence();
+				blittedNow = true;
+			}
+		}
+
+		// Phase 2: Immediately right after VBlank (within ~0.25 ms, beating HDMI y=416 at 3.75 ms!) when GPU
+		// finished right at VBlank so Phase 1 had no window; plus tear-free same-height input updates between refreshes.
+		bool flipsStalled = (s_lastFlipMs > 0 && now > s_lastFlipMs + 80u);
+		bool safeMidWindow = (sinceVbUs >= 12500u && sinceVbUs + 6000u < s_flipPeriodUs);
+		uint32_t builtRev = PanelCacheRev();
+		uint32_t builtCardH = PanelCacheCardH();
+		bool sameHeightInput = safeMidWindow && (builtRev != 0u) && (builtRev != s_lastFlipPanelRev) &&
+			(builtCardH == s_lastFlipCardH) && !backReady;
+		bool wantCurPanel  = panelLive  && g_writable[cur] && ((newFlip && !curPanelPre) || sameHeightInput || (flipsStalled && builtRev != s_lastFlipPanelRev));
+		bool wantCurToast  = toastLive  && g_writable[cur] && ((newFlip && !curToastPre) || (flipsStalled && g_toast.rev != s_lastFlipToastRev));
+		bool wantCurSpeedo = speedoLive && g_writable[cur] && (newFlip && !curSpeedoPre);
+		if (wantCurPanel || wantCurToast || wantCurSpeedo) {
+			bool allowBlur       = newFlip && ((!g_panelBlur.captured)  || (now - s_lastBlurMs >= 100));
+			bool allowToastBlur  = newFlip && ((!g_toastBlur.captured)  || (now - s_lastToastBlurMs >= 100));
+			bool allowSpeedoBlur = newFlip && ((!g_speedoBlur.captured) || (now - s_lastSpeedoBlurMs >= 100));
+			if (wantCurPanel) {
+				if (DrawPanel(g_buffers[cur], cur, allowBlur || !g_panelBlur.captured, now, st.count, true, diagPtr)) {
+					s_lastBlurMs = now;
+				}
+				s_lastFlipPanelRev = PanelCacheRev();
+				s_lastFlipCardH = PanelCacheCardH();
+			}
+			if (wantCurToast) {
+				if (DrawToast(g_buffers[cur], cur, now, allowToastBlur || !g_toastBlur.captured, speedoLive, true)) {
+					s_lastToastBlurMs = now;
+				}
+				s_lastFlipToastRev = g_toast.rev;
+			}
+			if (wantCurSpeedo) {
+				if (DrawSpeedo(g_buffers[cur], cur, now, (uint32_t)s_speedoAlpha, dispSpd, rawKmh, speedoMode,
+					allowSpeedoBlur || !g_speedoBlur.captured, true)) {
+					s_lastSpeedoBlurMs = now;
+				}
+			}
 			_mm_sfence();
+			blittedNow = true;
+		}
+
+		// Phase 3: Rebuild pre-packed caches ONLY when safely far from the next VBlank (>= 7 ms headroom)!
+		// Guarantees RebuildFgCache() can NEVER stall a VBlank blit during tab switches, scrolls, or blur updates.
+		uint64_t afterUs = sceKernelGetProcessTime();
+		uint64_t elNow = (afterUs >= s_lastVblankUs) ? (afterUs - s_lastVblankUs) : 0u;
+		bool safeToBuild = flipsStalled || (elNow + 7000u < s_flipPeriodUs);
+		if (safeToBuild && (!backReady || blittedNow)) {
+			if (panelLive) {
+				uint64_t ru = PreparePanelCache();
+				if (ru > 0 && diagPtr) {
+					s_panelDiagStats.rebuildUs += ru;
+					s_panelDiagRebCnt++;
+				}
+			}
+			if (toastLive) PrepareToastCache();
+			if (speedoLive) PrepareSpeedoCache(dispSpd, rawKmh, speedoMode);
 		}
 		return;
 	}
 
+	// Fallback path (if GetFlipStatus is unavailable): warm caches & poll front/back via multi-point sentinels
+	if (panelLive) PreparePanelCache();
+	if (toastLive) PrepareToastCache();
+	if (speedoLive) PrepareSpeedoCache(dispSpd, rawKmh, speedoMode);
+
 	uint64_t fseq = VideoOut::FlipSeq();
-	if (fseq != s_lastDcbSeq) s_lastDcbFlipMs = now;
-	if (fseq == s_lastDcbSeq && now - s_lastDrawMs < 4) return;
-	s_lastDrawMs = now;
-	s_lastDcbSeq = fseq;
 
 	int32_t nextBuf = VideoOut::FlipBuffer();
 	int first = (nextBuf == 0 || nextBuf == 1) ? (1 - nextBuf) : 0;
@@ -277,33 +487,30 @@ void Poll()
 		Log("overlay: flip-synced via DcbSetFlip (next=%d)", (int)nextBuf);
 	}
 
-	bool backBufReadyForBlur = (!s_dcbSynced) || (now - s_lastDcbFlipMs >= 8);
-	bool allowBlur       = (!g_panelBlur.captured)  || (now - s_lastBlurMs >= 24);
-	bool allowToastBlur  = (!g_toastBlur.captured)  || (now - s_lastToastBlurMs >= 50);
-	bool allowSpeedoBlur = (!g_speedoBlur.captured) || (now - s_lastSpeedoBlurMs >= 50);
+	bool allowBlur       = (!g_panelBlur.captured)  || (now - s_lastBlurMs >= 66);
+	bool allowToastBlur  = (!g_toastBlur.captured)  || (now - s_lastToastBlurMs >= 66);
+	bool allowSpeedoBlur = (!g_speedoBlur.captured) || (now - s_lastSpeedoBlurMs >= 66);
 	for (int k = 0; k < 2; k++) {
 		int idx = (k == 0) ? first : (1 - first);
 		if (!g_writable[idx]) continue;
-		bool bufBlurOk = (k == 0) || backBufReadyForBlur;
-		bool canBlurHere = allowBlur && (bufBlurOk || !g_panelBlur.captured);
+		bool isFront = (k == 0);
 		if (panelLive) {
-			if (DrawPanel(g_buffers[idx], idx, canBlurHere, now, fseq)) {
+			if (DrawPanel(g_buffers[idx], idx, allowBlur, now, fseq + (uint64_t)k, isFront)) {
 				s_lastBlurMs = now;
 				allowBlur = false;
 			}
 		}
-		if (toastLive && (fseq != g_toastDrawSeq[idx] || g_toast.rev != g_toastDrawRev[idx])) {
-			bool canToastBlurHere = allowToastBlur && (bufBlurOk || !g_toastBlur.captured);
-			if (DrawToast(g_buffers[idx], idx, now, canToastBlurHere, speedoLive)) {
+		if (toastLive) {
+			if (DrawToast(g_buffers[idx], idx, now, allowToastBlur, speedoLive, isFront)) {
 				s_lastToastBlurMs = now;
 				allowToastBlur = false;
 			}
 			g_toastDrawSeq[idx] = fseq;
 			g_toastDrawRev[idx] = g_toast.rev;
 		}
-		if (speedoLive && fseq != g_speedoDrawSeq[idx]) {
-			bool canSpeedoBlurHere = allowSpeedoBlur && (bufBlurOk || !g_speedoBlur.captured);
-			if (DrawSpeedo(g_buffers[idx], idx, now, (uint32_t)s_speedoAlpha, dispSpd, rawKmh, speedoMode, canSpeedoBlurHere)) {
+		if (speedoLive) {
+			if (DrawSpeedo(g_buffers[idx], idx, now, (uint32_t)s_speedoAlpha, dispSpd, rawKmh, speedoMode,
+				allowSpeedoBlur, isFront)) {
 				s_lastSpeedoBlurMs = now;
 				allowSpeedoBlur = false;
 			}

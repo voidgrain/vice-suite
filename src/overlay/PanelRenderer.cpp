@@ -1,6 +1,6 @@
 #include "overlay/OverlayInternal.h"
 #include "overlay/UiAssets.h"
-#include <emmintrin.h>
+#include <smmintrin.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -13,11 +13,19 @@ namespace {
 	uint8_t  s_wBand[kW * 8];
 
 	uint32_t s_cacheRev = 0;
+	uint32_t s_cacheCardH = 0;
+	uint32_t s_cachePromptKey = 0;
+	bool     s_cacheHasDesc = false;
+	bool     s_cacheHasBlur = false;
+	bool     s_cacheHdr = false;
+	bool     s_cacheBuilt = false;
 	uint32_t s_cacheSentinel = 0;
 	uint32_t s_panelFadeSentinel = 0;
+	uint32_t s_promptActiveBlocks[kBlockCols * (kPromptZoneH / 8u)];
+	uint32_t s_promptActiveCount = 0;
+	alignas(16) uint32_t s_fadeChunkCur[64][32];
 	uint32_t s_panelLastCardH[2] = {};
 	uint32_t s_panelLastPromptKey[2] = {};
-	int      s_panelLastOpacity[2] = { -1, -1 };
 	bool     s_panelLastHasDesc[2] = {};
 	uint32_t s_revSeq = 0;
 
@@ -149,9 +157,7 @@ namespace {
 		}
 
 		// 1. Matte frosted plum-slate card background
-		uint32_t drop = (s.opacity < 100) ? (((100u - (uint32_t)s.opacity) * 76u) / 45u) : 0u;
-		if (drop > 110u) drop = 110u;
-		uint8_t tintA = (uint8_t)(242u - drop);
+		uint8_t tintA = OpacityToTintAlpha(s.opacity);
 		uint8_t w0 = (uint8_t)(255u - tintA);
 
 		for (uint32_t dy = 0; dy < 8; dy++) {
@@ -624,22 +630,51 @@ namespace {
 		}
 	}
 
+	uint32_t ComputePromptKey(const Snapshot& s);
+
 	void RebuildFgCache()
 	{
 		const Snapshot& s = g_snap;
 		s_cacheSentinel = MakeSentinelFb(s.rev % 63u);
 		s_panelFadeSentinel = MakeSentinelFb(63u);
+		uint32_t cardRows = s.cardH / 8u;
 		uint32_t rows = s.activeH / 8u;
 		if (rows > kMaxBlockRows) rows = kMaxBlockRows;
+		bool useBlur = g_panelBlur.captured && s.opacity < 100;
+		s_promptActiveCount = 0;
 		if (g_fgCache) {
+			uint32_t tmpFg[32];
 			for (uint32_t by = 0; by < rows; by++) {
 				RenderBand(by * 8u);
-				for (uint32_t bx = 0; bx < kBlockCols; bx++) {
-					PackFgBlock(&g_fgCache[(by * kBlockCols + bx) * 32u], bx * 4u);
+				if (by < cardRows) {
+					for (uint32_t bx = 0; bx < kBlockCols; bx++) {
+						uint32_t blkIdx = by * kBlockCols + bx;
+						PackFgBlock(tmpFg, bx * 4u);
+						CompositeBlockGrid(&g_fgCache[blkIdx * 32u], tmpFg, bx, by, g_panelBlur.out, kBlurW, useBlur);
+					}
+				} else {
+					for (uint32_t bx = 0; bx < kBlockCols; bx++) {
+						uint32_t blkIdx = by * kBlockCols + bx;
+						uint32_t* blk = &g_fgCache[blkIdx * 32u];
+						PackFgBlock(blk, bx * 4u);
+						bool any = false;
+						for (uint32_t i = 0; i < 32u; i++) {
+							if ((blk[i] >> 24) < 255u) { any = true; break; }
+						}
+						if (any && s_promptActiveCount < (sizeof(s_promptActiveBlocks) / sizeof(s_promptActiveBlocks[0]))) {
+							s_promptActiveBlocks[s_promptActiveCount++] = blkIdx;
+						}
+					}
 				}
 			}
 		}
 		s_cacheRev = s.rev;
+		s_cacheCardH = s.cardH;
+		s_cachePromptKey = ComputePromptKey(s);
+		s_cacheHasDesc = (s.desc[0] != 0);
+		s_cacheHasBlur = useBlur;
+		s_cacheHdr = g_hdrMode;
+		s_cacheBuilt = true;
 		g_cacheValid = true;
 	}
 
@@ -703,11 +738,30 @@ namespace {
 }
 
 namespace Detail {
-	bool DrawPanel(uint64_t buffer, int bufIdx, bool allowBlur, uint64_t nowMs, uint64_t fseq)
+	uint32_t PanelCacheRev()   { return s_cacheBuilt ? s_cacheRev : 0u; }
+	uint32_t PanelCacheCardH() { return s_cacheBuilt ? s_cacheCardH : 0u; }
+
+	uint64_t PreparePanelCache()
+	{
+		if (!g_snap.open && !g_closing) {
+			s_cacheBuilt = false;
+			return 0;
+		}
+		if (g_snap.cardH == 0 || g_snap.activeH == 0) return 0;
+		bool wantBlur = g_panelBlur.captured && g_snap.opacity < 100;
+		if (!g_cacheValid || !s_cacheBuilt || s_cacheRev != g_snap.rev || s_cacheCardH != g_snap.cardH ||
+			s_cacheHasBlur != wantBlur || s_cacheHdr != g_hdrMode) {
+			uint64_t t0 = sceKernelGetProcessTime();
+			RebuildFgCache();
+			return sceKernelGetProcessTime() - t0;
+		}
+		return 0;
+	}
+
+	bool DrawPanel(uint64_t buffer, int bufIdx, bool allowBlur, uint64_t nowMs, uint64_t fseq, bool isFrontBuf, DrawStats* stats)
 	{
 		if (!g_snap.open && !g_closing) return false;
 		if (g_snap.cardH == 0 || g_snap.activeH == 0) return false;
-		if (!g_cacheValid || s_cacheRev != g_snap.rev) RebuildFgCache();
 
 		uint32_t openFade255 = 255u;
 		if (g_closing) {
@@ -726,97 +780,159 @@ namespace Detail {
 		}
 
 		bool canRead = (bufIdx >= 0 && bufIdx < 2 && g_readable[bufIdx]);
-		bool hasAnyPanel = canRead && g_sentinelPx[bufIdx] != 0 &&
-			BufferHasSentinel(buffer, g_sentinelPx[bufIdx]);
+		int matches = (canRead && g_sentinelPx[bufIdx] != 0)
+			? CountPanelSentinels(buffer, g_sentinelPx[bufIdx], g_sentBotY[bufIdx]) : 0;
+		if (!isFrontBuf && matches >= 2 && matches < 6) return false;
+		bool allIntact = (matches == 6);
+		bool hasAnyPanel = (matches >= 4);
 
 		if (openFade255 < 255u) {
 			if (hasAnyPanel) return false;
 			if (fseq != 0 && bufIdx >= 0 && bufIdx < 2 && fseq == g_panelFadeSeq[bufIdx]) return false;
-		} else if (hasAnyPanel && g_sentinelPx[bufIdx] == s_cacheSentinel) {
+		} else if (s_cacheBuilt && s_cacheHdr == g_hdrMode && allIntact && g_sentinelPx[bufIdx] == s_cacheSentinel) {
 			return false;
 		}
 
 		bool capturedNow = false;
+		bool hadBlurBefore = g_panelBlur.captured;
 		if (allowBlur && canRead && g_snap.opacity < 100 && !hasAnyPanel && !g_closing) {
-			capturedNow = CaptureSmoothBg(buffer, nowMs);
+			uint64_t tb0 = stats ? sceKernelGetProcessTime() : 0u;
+			capturedNow = CaptureSmoothBg(buffer, nowMs, g_snap.cardH);
+			if (stats) stats->blurUs += sceKernelGetProcessTime() - tb0;
+			if (capturedNow) g_cacheValid = false;
 		}
 
-		const uint32_t cardH = g_snap.cardH;
-		if (canRead && !hasAnyPanel) {
-			DrawOuterDropShadow(buffer, kX, kY, kW, cardH, openFade255);
+		// Golden rule: NEVER rebuild g_fgCache during a VBlank blit once built!
+		// Only build synchronously on the very first frame (after open / HDR format change / first blur capture).
+		// All tab switches, scrolls, and steady-state blur updates rebuild in Phase 3 right AFTER blitting!
+		bool mustBuildNow = (!s_cacheBuilt) || (s_cacheHdr != g_hdrMode) || (s_cacheCardH == 0) ||
+			(!hadBlurBefore && g_panelBlur.captured && g_snap.opacity < 100);
+		if (mustBuildNow) {
+			uint64_t tr0 = stats ? sceKernelGetProcessTime() : 0u;
+			RebuildFgCache();
+			if (stats) stats->rebuildUs += sceKernelGetProcessTime() - tr0;
 		}
+		if (!g_fgCache || s_cacheCardH == 0) return capturedNow;
 
-		bool useBlur = g_panelBlur.captured && g_snap.opacity < 100;
+		// Always use the metadata matching what is ACTUALLY stored in g_fgCache right now
+		const uint32_t cardH = s_cacheCardH;
 		const uint32_t cardRows = cardH / 8u;
-		const uint32_t totalRows = g_snap.activeH / 8u;
 		const uint32_t kCornerCols = (kCornerR + 3u) / 4u;
 		const uint32_t kCornerRows = (kCornerR + 7u) / 8u;
-		const bool hasDesc = (g_snap.desc[0] != 0);
-		const uint32_t promptKey = ComputePromptKey(g_snap);
-		const bool prevWasFull = hasAnyPanel && bufIdx >= 0 && bufIdx < 2 &&
+		const bool hasDesc = s_cacheHasDesc;
+		const uint32_t promptKey = s_cachePromptKey;
+		const bool prevWasFull = allIntact && bufIdx >= 0 && bufIdx < 2 &&
 			g_sentinelPx[bufIdx] != s_panelFadeSentinel;
 		const bool sameLayoutOnDirty = prevWasFull && s_panelLastCardH[bufIdx] == cardH;
 		const bool skipDirtyCorners = sameLayoutOnDirty && openFade255 == 255u &&
-			s_panelLastOpacity[bufIdx] == g_snap.opacity &&
 			s_panelLastHasDesc[bufIdx] == hasDesc;
 		const bool skipDirtyPrompts = sameLayoutOnDirty && openFade255 == 255u &&
 			s_panelLastPromptKey[bufIdx] == promptKey;
 		const uint32_t stampSent = (openFade255 == 255u) ? s_cacheSentinel : s_panelFadeSentinel;
 
 		uint8_t* dst = (uint8_t*)buffer;
-		uint32_t group[32];
 
-		if (g_fgCache) {
-			const uint32_t* fg = g_fgCache;
-			for (uint32_t by = 0; by < totalRows; by++) {
-				bool isCard = (by < cardRows);
-				bool yCorner = isCard && (by < kCornerRows || by >= cardRows - kCornerRows);
-				for (uint32_t bx = 0; bx < kBlockCols; bx++, fg += 32) {
-					uint8_t* blkPtr = dst + g_tileOffs[by * kBlockCols + bx];
-					if (isCard) {
-						bool isCorner = yCorner && (bx < kCornerCols || bx >= kBlockCols - kCornerCols);
-						if (skipDirtyCorners && isCorner) continue;
-						CompositeBlockGrid(group, fg, bx, by, g_panelBlur.out, kBlurW, useBlur);
-						if (openFade255 == 255u) {
-							if (canRead && isCorner) {
-								BlendCornerBlockBuf(group, (const volatile uint32_t*)blkPtr, bx, by, kW, cardH, 255u, !hasAnyPanel);
-							}
-						} else if (canRead) {
-							const volatile uint32_t* cur = (const volatile uint32_t*)blkPtr;
-							if (isCorner) {
-								BlendCornerBlockBuf(group, cur, bx, by, kW, cardH, openFade255, !hasAnyPanel);
-							} else {
-								for (uint32_t idx = 0; idx < 32u; idx++) {
-									group[idx] = BlendFbPx(cur[idx], group[idx], (uint8_t)openFade255);
-								}
+		// 1. Card interior: pure sequential streaming stores from pre-packed g_fgCache (~0.4 ms!)
+		uint64_t t1 = stats ? sceKernelGetProcessTime() : 0u;
+		if (openFade255 == 255u) {
+			for (uint32_t by = 0; by < cardRows; by++) {
+				bool yCorner = (by < kCornerRows || by + kCornerRows >= cardRows);
+				uint32_t bxStart = yCorner ? kCornerCols : 0u;
+				uint32_t bxEnd   = yCorner ? (kBlockCols - kCornerCols) : kBlockCols;
+				uint32_t rowBase = by * kBlockCols;
+				for (uint32_t bx = bxStart; bx < bxEnd; bx++) {
+					uint32_t blkIdx = rowBase + bx;
+					__m128i* d = (__m128i*)(dst + g_tileOffs[blkIdx]);
+					const __m128i* s = (const __m128i*)&g_fgCache[blkIdx * 32u];
+					_mm_stream_si128(d + 0, _mm_load_si128(s + 0));
+					_mm_stream_si128(d + 1, _mm_load_si128(s + 1));
+					_mm_stream_si128(d + 2, _mm_load_si128(s + 2));
+					_mm_stream_si128(d + 3, _mm_load_si128(s + 3));
+					_mm_stream_si128(d + 4, _mm_load_si128(s + 4));
+					_mm_stream_si128(d + 5, _mm_load_si128(s + 5));
+					_mm_stream_si128(d + 6, _mm_load_si128(s + 6));
+					_mm_stream_si128(d + 7, _mm_load_si128(s + 7));
+				}
+			}
+		} else {
+			// Open/close fade: chunk-batched MOVNTDQA read -> L1 blend -> streaming write
+			for (uint32_t by = 0; by < cardRows; by++) {
+				bool yCorner = (by < kCornerRows || by + kCornerRows >= cardRows);
+				uint32_t bxStart = yCorner ? kCornerCols : 0u;
+				uint32_t bxEnd   = yCorner ? (kBlockCols - kCornerCols) : kBlockCols;
+				uint32_t rowBase = by * kBlockCols;
+				if (canRead) {
+					for (uint32_t bxBase = bxStart; bxBase < bxEnd; bxBase += 64u) {
+						uint32_t cnt = bxEnd - bxBase;
+						if (cnt > 64u) cnt = 64u;
+						for (uint32_t i = 0; i < cnt; i++) {
+							const __m128i* cs = (const __m128i*)(dst + g_tileOffs[rowBase + bxBase + i]);
+							__m128i* cd = (__m128i*)s_fadeChunkCur[i];
+							for (int k = 0; k < 8; k++) cd[k] = _mm_stream_load_si128((__m128i*)(cs + k));
+						}
+						for (uint32_t i = 0; i < cnt; i++) {
+							const uint32_t* fb = &g_fgCache[(rowBase + bxBase + i) * 32u];
+							uint32_t* cur = s_fadeChunkCur[i];
+							for (uint32_t p = 0; p < 32u; p++) {
+								cur[p] = BlendFbPx(cur[p], fb[p], (uint8_t)openFade255);
 							}
 						}
-						if (by == 1 && stampSent) {
-							uint32_t x0 = bx * 4u;
-							for (int si = 0; si < 4; si++) {
-								if (kSentX[si] >= x0 && kSentX[si] < x0 + 4u) {
-									group[(kSentY[si] - 8u) * 4u + (kSentX[si] - x0)] = stampSent;
-								}
-							}
-						}
-					} else {
-						if (skipDirtyPrompts) continue;
-						if (!CompositePremulOverLive(group, fg, (const volatile uint32_t*)blkPtr, canRead, openFade255)) {
-							continue;
+						for (uint32_t i = 0; i < cnt; i++) {
+							__m128i* d = (__m128i*)(dst + g_tileOffs[rowBase + bxBase + i]);
+							const __m128i* s = (const __m128i*)s_fadeChunkCur[i];
+							for (int k = 0; k < 8; k++) _mm_stream_si128(d + k, _mm_load_si128(s + k));
 						}
 					}
-					__m128i* d = (__m128i*)blkPtr;
-					const __m128i* src = (const __m128i*)group;
-					for (int k = 0; k < 8; k++) _mm_stream_si128(d + k, _mm_loadu_si128(src + k));
+				} else {
+					for (uint32_t bx = bxStart; bx < bxEnd; bx++) {
+						uint32_t blkIdx = rowBase + bx;
+						__m128i* d = (__m128i*)(dst + g_tileOffs[blkIdx]);
+						const __m128i* s = (const __m128i*)&g_fgCache[blkIdx * 32u];
+						for (int k = 0; k < 8; k++) _mm_stream_si128(d + k, _mm_load_si128(s + k));
+					}
 				}
 			}
 		}
+		if (stats) stats->cardUs += sceKernelGetProcessTime() - t1;
+
+		// 2. Rounded corners (batched MOVNTDQA read -> blend -> stream write)
+		uint64_t t2 = stats ? sceKernelGetProcessTime() : 0u;
+		if (!skipDirtyCorners) {
+			DrawBatchedCorners(buffer, g_fgCache, g_tileOffs, kBlockCols, cardRows,
+				kW, cardH, canRead, openFade255, !hasAnyPanel);
+		}
+		if (stats) stats->cornersUs += sceKernelGetProcessTime() - t2;
+
+		// 3. Stamp 6-point sentinels across top, middle & bottom gutters
+		uint32_t botY = (cardH >= 16u) ? (cardH - 8u) : 8u;
+		if (stampSent) {
+			uint32_t sy[6] = { kSentTopY, kSentTopY, kSentMidY, kSentMidY, botY, botY };
+			for (int si = 0; si < 6; si++) {
+				*(volatile uint32_t*)(dst + TiledOffset(kX + kSentX[si], kY + sy[si])) = stampSent;
+			}
+		}
+
+		// 4. Bottom control prompts (only active non-empty blocks, batched MOVNTDQA)
+		uint64_t t3 = stats ? sceKernelGetProcessTime() : 0u;
+		if (!skipDirtyPrompts && s_promptActiveCount > 0) {
+			DrawBatchedPrompts(buffer, g_fgCache, g_tileOffs,
+				s_promptActiveBlocks, s_promptActiveCount, canRead, openFade255);
+		}
+		if (stats) stats->promptsUs += sceKernelGetProcessTime() - t3;
+
+		// 5. Outer drop shadow LAST (batched MOVNTDQA + LUT, zero sqrt/div)
+		uint64_t t4 = stats ? sceKernelGetProcessTime() : 0u;
+		if (canRead && !hasAnyPanel) {
+			DrawOuterDropShadow(buffer, kX, kY, kW, cardH, openFade255);
+		}
+		if (stats) stats->shadowUs += sceKernelGetProcessTime() - t4;
+
 		if (bufIdx >= 0 && bufIdx < 2) {
 			g_sentinelPx[bufIdx] = stampSent;
+			g_sentBotY[bufIdx] = botY;
 			g_panelFadeSeq[bufIdx] = fseq;
 			s_panelLastCardH[bufIdx] = cardH;
 			s_panelLastPromptKey[bufIdx] = promptKey;
-			s_panelLastOpacity[bufIdx] = g_snap.opacity;
 			s_panelLastHasDesc[bufIdx] = hasDesc;
 		}
 		return capturedNow;

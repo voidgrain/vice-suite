@@ -197,6 +197,7 @@ bool Runtime::Init() {
         GOT(scePthreadMutexInit,        Offsets::GOT_scePthreadMutexInit);
         GOT(scePthreadMutexLock,        Offsets::GOT_scePthreadMutexLock);
         GOT(scePthreadMutexUnlock,      Offsets::GOT_scePthreadMutexUnlock);
+        GOT(sceVideoOutGetFlipStatus,   Offsets::GOT_sceVideoOutGetFlipStatus);
         #undef GOT
     }
 
