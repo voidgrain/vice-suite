@@ -1,6 +1,8 @@
 #include "menu/FeaturesInternal.h"
 #include "overlay/Overlay.h"
+#include "core/Input.h"
 #include "core/Sound.h"
+#include <pad.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -9,7 +11,7 @@ namespace Features {
 namespace Detail {
 	State g_st = {
 		false, false, false, false, false, false, false, false, false, false,
-		false, false, false, false, true,  false, false, false, false, false,
+		false, false, false, false, false, true,  false, false, false, false, false,
 		false, false, false, false, false, true,
 		0, 12, 1, 0, 45, 0, 80, 100, 0, 0, 0, 0, 0,
 		{}, 0
@@ -63,6 +65,7 @@ namespace Detail {
 		if (g_st.infAmmo)      m |= PinStore::CHEAT_INF_AMMO;
 		if (g_st.vehGodMode)   m |= PinStore::CHEAT_VEH_GOD;
 		if (g_st.vehAutoFix)   m |= PinStore::CHEAT_VEH_AUTO_FIX;
+		if (g_st.autoRemoveTracker) m |= PinStore::CHEAT_AUTO_NO_TRACKER;
 		if (g_st.hornBoost)    m |= PinStore::CHEAT_HORN_BOOST;
 		if (g_st.freezeTime)   m |= PinStore::CHEAT_FREEZE_TIME;
 		if (g_st.timeLapse)    m |= PinStore::CHEAT_TIME_LAPSE;
@@ -105,6 +108,7 @@ namespace Detail {
 		if (g_st.noMoneyDec)       n++;
 		if (g_st.vehGodMode)       n++;
 		if (g_st.vehAutoFix)       n++;
+		if (g_st.autoRemoveTracker) n++;
 		if (g_st.hornBoost)        n++;
 		if (g_st.freezeTime)       n++;
 		if (g_st.timeLapse)        n++;
@@ -129,6 +133,7 @@ namespace Detail {
 		if (g_st.noMoneyDec && Engine::SetNoMoneyDecrease(false)) { g_st.noMoneyDec = false; n++; }
 		if (g_st.vehGodMode)       { g_st.vehGodMode = false;   Engine::SetVehGodMode(false);     n++; }
 		if (g_st.vehAutoFix)       { g_st.vehAutoFix = false;   Engine::SetVehAutoFix(false);     n++; }
+		if (g_st.autoRemoveTracker) { g_st.autoRemoveTracker = false; Engine::SetAutoRemoveTracker(false); n++; }
 		if (g_st.hornBoost)        { g_st.hornBoost = false;    Engine::SetHornBoost(false);      n++; }
 		if (g_st.freezeTime)       { g_st.freezeTime = false;   Engine::SetFreezeTime(false);     n++; }
 		if (g_st.timeLapse)        { g_st.timeLapse = false;    Engine::SetTimeLapse(false);      n++; }
@@ -175,7 +180,7 @@ namespace {
 			g_st.superJump || g_st.superSprint || g_st.infStamina || g_st.moonGravity ||
 			g_st.noClip || g_st.noMoneyDec;
 	}
-	bool HasActiveVeh()      { return g_st.vehGodMode || g_st.vehAutoFix || g_st.hornBoost; }
+	bool HasActiveVeh()      { return g_st.vehGodMode || g_st.vehAutoFix || g_st.autoRemoveTracker || g_st.hornBoost; }
 	bool HasActiveWorld()    { return g_st.freezeTime || g_st.timeLapse || g_st.weatherSeason > 0; }
 	bool HasActiveChaos()    { return g_st.meteorShower || g_st.blackHole; }
 	bool HasActiveSettings() { return CountActiveVisuals() > 0 || g_st.closeFix || g_st.weatherFix || g_st.speedoMode > 0; }
@@ -198,6 +203,7 @@ namespace {
 				(strcmp(k, "bhole") == 0 && g_st.blackHole) ||
 				(strcmp(k, "vgod") == 0 && g_st.vehGodMode) ||
 				(strcmp(k, "vafix") == 0 && g_st.vehAutoFix) ||
+				(strcmp(k, "vnotrk") == 0 && g_st.autoRemoveTracker) ||
 				(strcmp(k, "hboost") == 0 && g_st.hornBoost) ||
 				(strcmp(k, "freeze") == 0 && g_st.freezeTime) ||
 				(strcmp(k, "timelapse") == 0 && g_st.timeLapse) ||
@@ -235,6 +241,7 @@ void Init()
 		if (m & PinStore::CHEAT_NEVER_WANTED)  { g_st.neverWanted = true;  Engine::SetNeverWanted(true);  restored++; }
 		if (m & PinStore::CHEAT_VEH_GOD)       { g_st.vehGodMode = true;   Engine::SetVehGodMode(true);   restored++; }
 		if (m & PinStore::CHEAT_VEH_AUTO_FIX)  { g_st.vehAutoFix = true;   Engine::SetVehAutoFix(true);   restored++; }
+		if (m & PinStore::CHEAT_AUTO_NO_TRACKER) { g_st.autoRemoveTracker = true; Engine::SetAutoRemoveTracker(true); restored++; }
 		if (m & PinStore::CHEAT_HORN_BOOST)    { g_st.hornBoost = true;    Engine::SetHornBoost(true);    restored++; }
 		if (m & PinStore::CHEAT_FREEZE_TIME)   { g_st.freezeTime = true;   Engine::SetFreezeTime(true);   restored++; }
 		else if (m & PinStore::CHEAT_TIME_LAPSE) { g_st.timeLapse = true;  Engine::SetTimeLapse(true);    restored++; }
@@ -269,9 +276,52 @@ void Init()
 
 void PollEvents()
 {
-	if (g_st.restoredToastCount > 0 && Engine::InGame() && !Overlay::ToastActive()) {
+	uint64_t now = NowMs();
+
+	// 5-second interactive vehicle tracker toast (captures ONLY D-Pad Right while visible)
+	static uint32_t s_trackerPromptVeh = 0;
+	static bool     s_trackerPromptActive = false;
+	static uint64_t s_trackerPromptUntilMs = 0;
+	const Engine::Status engSt = Engine::GetStatus();
+	const bool inGame = Engine::InGame();
+
+	if (!inGame || !engSt.inVeh) {
+		if (s_trackerPromptActive) {
+			s_trackerPromptActive = false;
+			Input::BlockPrompt(0);
+			Overlay::DismissTrackerPromptToast();
+		}
+		s_trackerPromptVeh = 0;
+	} else if (engSt.vehHandle != 0) {
+		if (s_trackerPromptActive) {
+			if (Menu::IsOpen() || g_st.autoRemoveTracker ||
+				engSt.vehHandle != s_trackerPromptVeh ||
+				engSt.vehTracker == Engine::TRACKER_NONE ||
+				now >= s_trackerPromptUntilMs) {
+				s_trackerPromptActive = false;
+				Input::BlockPrompt(0);
+				if (Menu::IsOpen()) Overlay::DismissTrackerPromptToast();
+			} else if ((Input::Pressed() & SCE_PAD_BUTTON_RIGHT) && !(Input::Held() & SCE_PAD_BUTTON_R3)) {
+				s_trackerPromptActive = false;
+				Input::BlockPrompt(0);
+				Input::BlockUntilReleased(SCE_PAD_BUTTON_RIGHT);
+				Engine::Queue(Engine::Op::VehRemoveTracker);
+				Sound::Play(Sound::ACTIVATE);
+			}
+		} else if (!Menu::IsOpen() && !g_st.autoRemoveTracker &&
+			engSt.vehTracker != Engine::TRACKER_NONE &&
+			engSt.vehHandle != s_trackerPromptVeh) {
+			s_trackerPromptVeh = engSt.vehHandle;
+			s_trackerPromptActive = true;
+			s_trackerPromptUntilMs = now + 5000u;
+			Input::BlockPrompt(SCE_PAD_BUTTON_RIGHT);
+			Overlay::ShowTrackerPromptToast(Engine::TrackerKindTitle(engSt.vehTracker), 5000u);
+			Sound::Play(Sound::SELECT);
+		}
+	}
+
+	if (g_st.restoredToastCount > 0 && inGame && !Overlay::ToastActive()) {
 		static uint64_t s_restoreReadyAt = 0;
-		uint64_t now = NowMs();
 		if (!s_restoreReadyAt) s_restoreReadyAt = now + 8000;
 		if (now >= s_restoreReadyAt) {
 			char sub[48];

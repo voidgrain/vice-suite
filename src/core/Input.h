@@ -16,6 +16,7 @@ namespace Input {
 	uint8_t R2();                      // 0..255
 
 	void Block(uint32_t mask);              // hide these buttons from the game (0 = none)
+	void BlockPrompt(uint32_t mask);        // hide a single contextual prompt button from the game
 	void BlockUntilReleased(uint32_t mask); // keep hiding these buttons until physically released
 	void BlockNoClip(bool on);              // hide left stick + L2/R2/L3 while flying
 }

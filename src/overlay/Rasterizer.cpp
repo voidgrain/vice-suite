@@ -398,10 +398,9 @@ void DrawOuterDropShadow(uint64_t buffer, uint32_t rx, uint32_t ry, uint32_t rw,
 
 	auto drawStrip = [&](uint32_t xStart, uint32_t xEnd, uint32_t yStart, uint32_t yEnd) {
 		uint32_t group[32];
+		uint8_t alphas[32];
 		for (uint32_t y = yStart; y < yEnd; y += 8u) {
 			for (uint32_t x = xStart; x < xEnd; x += 4u) {
-				uint8_t* blkPtr = dst + TiledOffset(x, y);
-				const volatile uint32_t* cur = (const volatile uint32_t*)blkPtr;
 				bool any = false;
 				for (uint32_t j = 0; j < 8u; j++) {
 					int32_t py8 = (int32_t)(y + j) * 8 + 4;
@@ -417,24 +416,27 @@ void DrawOuterDropShadow(uint64_t buffer, uint32_t rx, uint32_t ry, uint32_t rw,
 						} else {
 							dist8 = (qx8 > qy8 ? qx8 : qy8) - rad8;
 						}
+						uint8_t a = 0;
 						if (dist8 >= 0 && dist8 < maxD8) {
 							uint32_t u = (uint32_t)(maxD8 - dist8) * 255u / (uint32_t)maxD8;
-							uint32_t a = (((u * u) / 255u) * 50u) / 255u;
-							if (fade255 < 255u) a = (a * fade255 + 127u) / 255u;
-							if (a > 0u) {
-								group[idx] = BlendFbPx(cur[idx], shadowDark, (uint8_t)a);
-								any = true;
-								continue;
-							}
+							uint32_t aa = (((u * u) / 255u) * 50u) / 255u;
+							if (fade255 < 255u) aa = (aa * fade255 + 127u) / 255u;
+							a = (uint8_t)aa;
+							if (a > 0u) any = true;
 						}
-						group[idx] = cur[idx];
+						alphas[idx] = a;
 					}
 				}
-				if (any) {
-					__m128i* d = (__m128i*)blkPtr;
-					const __m128i* src = (const __m128i*)group;
-					for (int k = 0; k < 8; k++) _mm_stream_si128(d + k, _mm_loadu_si128(src + k));
+				if (!any) continue;
+				uint8_t* blkPtr = dst + TiledOffset(x, y);
+				const __m128i* s = (const __m128i*)blkPtr;
+				__m128i* g = (__m128i*)group;
+				for (int k = 0; k < 8; k++) _mm_storeu_si128(g + k, _mm_loadu_si128(s + k));
+				for (uint32_t idx = 0; idx < 32u; idx++) {
+					if (alphas[idx]) group[idx] = BlendFbPx(group[idx], shadowDark, alphas[idx]);
 				}
+				__m128i* d = (__m128i*)blkPtr;
+				for (int k = 0; k < 8; k++) _mm_stream_si128(d + k, _mm_loadu_si128(g + k));
 			}
 		}
 	};

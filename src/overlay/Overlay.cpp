@@ -279,8 +279,8 @@ void Poll()
 
 	bool backBufReadyForBlur = (!s_dcbSynced) || (now - s_lastDcbFlipMs >= 8);
 	bool allowBlur       = (!g_panelBlur.captured)  || (now - s_lastBlurMs >= 24);
-	bool allowToastBlur  = (!g_toastBlur.captured)  || (now - s_lastToastBlurMs >= 24);
-	bool allowSpeedoBlur = (!g_speedoBlur.captured) || (now - s_lastSpeedoBlurMs >= 24);
+	bool allowToastBlur  = (!g_toastBlur.captured)  || (now - s_lastToastBlurMs >= 50);
+	bool allowSpeedoBlur = (!g_speedoBlur.captured) || (now - s_lastSpeedoBlurMs >= 50);
 	for (int k = 0; k < 2; k++) {
 		int idx = (k == 0) ? first : (1 - first);
 		if (!g_writable[idx]) continue;

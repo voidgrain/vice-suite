@@ -33,7 +33,7 @@ Spawn any of Leonida's **254 vehicles**, dial police heat from **0 to 6 stars**,
 | **Pinned** | Star any cheat or favorite car with **`Square (□)`** and access all your go-to shortcuts in one auto-appearing quick tab (saved between sessions). |
 | **Player** | God mode, Infinite ammo & no reload, Never wanted, Clear wanted level, **Wanted level (`0–6` stars)**, **Full Restore** (health, armour & vehicle), Unlimited stamina, No fall damage, **No-clip / free-fly**, Super sprint, Super jump, Moon gravity, **Max all money** (fills Pocket Cash `$20k`, BuckMe Checking, Family Savings & Home Stash safely up to unlocked limits), No money decrease (blocks spending & Wasted/Busted confiscation), Max character stats, and Reset all money. |
 | **Spawner** | Call in all **254 Leonida vehicles** across **11 classes**, jump alphabetically through the full **A–Z catalog** with `D-Pad Left/Right`, re-spawn from **Recent Spawns** (last 10), or launch straight from **Pinned Vehicles**. |
-| **Vehicle** | Instant crash-free Repair, Vehicle god mode, Auto repair, **Horn boost (`L3`)**, Flip upright, Speed boost (adjustable power), Vehicle jump, Instant stop, and Ignition On/Off. |
+| **Vehicle** | Instant crash-free Repair, **Disable vehicle tracker** (with live tracker type detection + 5-second `D-Pad Right` quick-disable toast on entry), **Auto-disable trackers**, Vehicle god mode, Auto repair, **Horn boost (`L3`)**, Flip upright, Speed boost (adjustable power), Vehicle jump, Instant stop, and Ignition On/Off. |
 | **World & Warp** | Jump straight to Dawn, Noon, Golden Hour, or Midnight, scrub any hour (`00:00–23:00`), cycle weather, freeze time, force **Winter / Spring / Summer / Autumn** or Time-lapse skies, unlock stuck weather, manage **5 saved warp bookmarks** with live distance readout, or warp to your last spawned car / nearest car / forward `5 m` / up `50 m`. |
 | **Chaos** | Vehicle shockwave, Explode `10 m` ahead (21 explosion presets), Explode nearby vehicles, Meteor shower, Black hole vehicles, Spawn player clone. |
 | **Settings** | **Disable all active cheats** (1-tap session reset keeping passive fixes on), **Visual clean-up** (No vignette, No depth of field, No lens flare, No motion blur), **Close-game hang fix** (`CE-108255-1`), **Stuck-weather fix** (auto calendar season sync), **Speedometer HUD** (`Off` / `km/h` / `mph`), Boost power, Close on spawn, Replace previous spawn, **Auto-restore active cheats on launch**, Panel opacity (`55–100%`), UI sound volume (`0–100%`). |
@@ -47,7 +47,6 @@ Spawn any of Leonida's **254 vehicles**, dial police heat from **0 to 6 stars**,
 | :--- | :--- |
 | **`R3 + D-Pad Right`** | Open / close Vice Suite |
 | **`L1` / `R1`** | Switch tabs |
-| **`L2` / `R2`** | Jump between sections / pages |
 | **`D-Pad Up` / `Down`** | Move cursor *(hold to accelerate scroll)* |
 | **`D-Pad Left` / `Right`** | Adjust sliders, stars (`0–6`), choices, or jump A–Z letters |
 | **`Cross (✕)`** | Select / toggle / spawn vehicle / warp to bookmark |
@@ -59,6 +58,7 @@ Spawn any of Leonida's **254 vehicles**, dial police heat from **0 to 6 stars**,
 | Button | Action |
 | :--- | :--- |
 | **`L3`** *(driving)* | Horn boost burst |
+| **`D-Pad Right`** *(tracker toast)* | Disable detected vehicle GPS tracker during the 5-second entry prompt |
 | **`Square (□)`** *(on foot)* | Super jump |
 | **`Cross (✕)`** *(on foot)* | Super sprint |
 | **`Left Stick` / `Right Stick` / `R2` / `L2` / `L3`** | No-clip move, steer, altitude up/down, and turbo |
@@ -161,6 +161,7 @@ Vice Suite builds on the work and reverse-engineering research of the PS5 homebr
 - **[XeMo](https://github.com/insertwhatever/basic-menu-src)** (`insertwhatever/basic-menu-src`) — Original open-source PS5 GTA VI story-mode menu foundation. Vice Suite builds directly on XeMo's GOT hooking architecture, pad/video-out hooks, 4K tiled framebuffer addressing, PSN safety lockout, core game offsets, and 254-vehicle model table.
 - **[Pharaoh2k/ps5debug-NG](https://github.com/Pharaoh2k/ps5debug-NG)** (building on **ps5debug** by **SiSTRo**, **ctn123**, and contributors) — PS5 kernel process & memory debugging server protocol (port `744`) powering the standalone loader, RAM injector, and XOM `.text` patch mailbox.
 - **lowbit** (`lowbit/ps5-gta6-weather`) — Calendar-based auto-season synchronization and stale script weather-pin unlock research.
+- **PhialsBasement** (`PhialsBasement/True-GTA`) — Vehicle custom-item component and GPS tracker hash research (`PPSA38500 01.002.001`).
 - **PS5 GTA VI Patch & Offset Community** — Verified `PPSA38500 01.002.001` `.text` patch, stat, and visual clean-up offset research documented across **[TeeKay87/HEN-Cheats-Collection](https://github.com/TeeKay87/HEN-Cheats-Collection)**, **[Eizovoid/gta-vi-ps5-patches](https://github.com/Eizovoid/gta-vi-ps5-patches)**, **[ZiZc3/VI-Patch](https://github.com/ZiZc3/VI-Patch)**, and **[deFIATer/ps-patch-miami-complete-edition](https://github.com/deFIATer/ps-patch-miami-complete-edition)**.
 - **etaHEN** (**LightningMods**) & **[ps5-payload-dev/sdk](https://github.com/ps5-payload-dev/sdk)** — PS5 payload execution ecosystem and freestanding ABI research.
 

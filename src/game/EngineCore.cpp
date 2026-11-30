@@ -28,6 +28,7 @@ namespace Detail {
 	std::atomic<bool> g_noClip{false};
 	std::atomic<bool> g_vehGodMode{false};
 	std::atomic<bool> g_vehAutoFix{false};
+	std::atomic<bool> g_autoRemoveTracker{false};
 	std::atomic<bool> g_hornBoost{false};
 	std::atomic<bool> g_replacePrevVeh{false};
 	std::atomic<int>  g_boostSpeed{25};
@@ -48,7 +49,7 @@ namespace Detail {
 	bool g_spawnSettleActive = false;
 	SavedSpot g_savedSpot = {};
 	PendingTp g_pendingTp = {};
-	Status g_status = { 0, 0, 0, -1, -1, -1, 0, 0, 0, 0.0f, 0.0f, 0.0f, 0, false, false };
+	Status g_status = { 0, 0, 0, 0, -1, -1, -1, 0, 0, 0, 0.0f, 0.0f, 0.0f, 0, 0, false, false };
 }
 
 using namespace Detail;
@@ -63,6 +64,8 @@ namespace {
 
 	uint8_t* s_checkedPed = nullptr;
 	uint8_t* s_checkedVeh = nullptr;
+	uint32_t s_lastSpawnCheckedHandle = 0;
+	uint64_t s_lastSpawnCheckMs = 0;
 	uint64_t s_lastNpMs = 0;
 	uint64_t s_lastTimeLapseMs = 0;
 	uint32_t s_rng = 0x13579BDFu;
@@ -173,6 +176,9 @@ namespace {
 				Fn<SetEngine_t>(SetVehicleEngineOn)(veh, false, true, true, -1.0f);
 				PhysUnlock();
 			}
+			break;
+		case Op::VehRemoveTracker:
+			RemoveVehicleTracker(ped, veh, true);
 			break;
 		case Op::TeleportFwd5: {
 			uint8_t* tgt = ActiveTeleportTarget(ped, veh);
@@ -423,6 +429,7 @@ void SetMoonGravity(bool on)    { g_moonGravity.store(on); }
 void SetNoClip(bool on)         { g_noClip.store(on); if (!on) Input::BlockNoClip(false); }
 void SetVehGodMode(bool on)     { g_vehGodMode.store(on); }
 void SetVehAutoFix(bool on)     { g_vehAutoFix.store(on); }
+void SetAutoRemoveTracker(bool on) { g_autoRemoveTracker.store(on); }
 void SetHornBoost(bool on)      { g_hornBoost.store(on); }
 void SetReplacePrevVeh(bool on) { g_replacePrevVeh.store(on); }
 void SetBoostSpeed(int speedMs) { g_boostSpeed.store(speedMs < 5 ? 5 : speedMs); }
@@ -516,7 +523,14 @@ void GameTick()
 	g_status.posYf = wy;
 	g_status.posZf = wz;
 	g_status.inVeh = inVeh;
-	g_status.hasLastSpawn = (g_lastSpawnHandle != 0 && ResolveEntityHandle(g_lastSpawnHandle) != nullptr);
+	if (g_lastSpawnHandle == 0) {
+		g_status.hasLastSpawn = false;
+		s_lastSpawnCheckedHandle = 0;
+	} else if (g_lastSpawnHandle != s_lastSpawnCheckedHandle || now - s_lastSpawnCheckMs >= 1000) {
+		s_lastSpawnCheckedHandle = g_lastSpawnHandle;
+		s_lastSpawnCheckMs = now;
+		g_status.hasLastSpawn = (ResolveEntityHandle(g_lastSpawnHandle) != nullptr);
+	}
 	g_status.speedKmh = (int)ApproxSpeedKmh(inVeh ? g_vehVel : g_pedVel);
 
 	while (s_tail.load() != s_head.load()) {

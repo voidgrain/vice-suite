@@ -124,6 +124,32 @@ namespace {
 
 				DrawTextBuf(s_toastBand, s_toastWBand, kToastW, FONT_SMALL, "to open",
 					px, 90, gy, welMaxX, 236, 235, 241, 185);
+			} else if (g_toast.isTrackerPrompt) {
+				DrawTextBuf(s_toastBand, s_toastWBand, kToastW, FONT_TITLE, g_toast.title,
+					textX, 34, gy, textMaxX, 246, 245, 250);
+
+				int px = textX;
+				DrawTextBuf(s_toastBand, s_toastWBand, kToastW, FONT_SMALL, "Press",
+					px, 90, gy, textMaxX, 236, 235, 241, 185);
+				px += (int)MeasureText(FONT_SMALL, "Press") + 10;
+
+				BlitMask4Buf(s_toastBand, s_toastWBand, kToastW, UiAssets::kDpadRightData,
+					UiAssets::kDpadRightSize, UiAssets::kDpadRightSize,
+					px, 89, gy, textMaxX, 246, 245, 250, 248);
+				px += (int)UiAssets::kDpadRightSize + 11;
+
+				DrawTextBuf(s_toastBand, s_toastWBand, kToastW, FONT_SMALL, "to disable",
+					px, 90, gy, textMaxX, 236, 235, 241, 185);
+
+				BlitMask4Buf(s_toastBand, s_toastWBand, kToastW, icoMask,
+					UiAssets::kIconSize, UiAssets::kIconSize,
+					icoX, icoY, gy, (int)kToastW - padR + 4, 238, 237, 243, 175);
+				if (g_toast.amberDot) {
+					DrawDotBandBuf(s_toastBand, s_toastWBand, kToastW, icoX + 2, icoY + 2, 10, gy,
+						pal.bgTop[0], pal.bgTop[1], pal.bgTop[2], 245);
+					DrawDotBandBuf(s_toastBand, s_toastWBand, kToastW, icoX + 2, icoY + 2, 7, gy,
+						pal.amber[0], pal.amber[1], pal.amber[2], 255);
+				}
 			} else {
 				DrawTextBuf(s_toastBand, s_toastWBand, kToastW, FONT_TITLE, g_toast.title,
 					textX, titleY, gy, textMaxX, 244, 243, 248);
@@ -318,12 +344,15 @@ namespace Detail {
 						BlendCornerBlockBuf(group, (const volatile uint32_t*)blkPtr, bx, by, kToastW, kToastH, 255u, !hasPrevToast);
 					}
 				} else if (canRead) {
-					const volatile uint32_t* cur = (const volatile uint32_t*)blkPtr;
 					if (isCorner) {
-						BlendCornerBlockBuf(group, cur, bx, by, kToastW, kToastH, fade255, !hasPrevToast);
+						BlendCornerBlockBuf(group, (const volatile uint32_t*)blkPtr, bx, by, kToastW, kToastH, fade255, !hasPrevToast);
 					} else {
+						uint32_t curBuf[32];
+						const __m128i* cs = (const __m128i*)blkPtr;
+						__m128i* cd = (__m128i*)curBuf;
+						for (int k = 0; k < 8; k++) _mm_storeu_si128(cd + k, _mm_loadu_si128(cs + k));
 						for (uint32_t idx = 0; idx < 32u; idx++) {
-							group[idx] = BlendFbPx(cur[idx], group[idx], (uint8_t)fade255);
+							group[idx] = BlendFbPx(curBuf[idx], group[idx], (uint8_t)fade255);
 						}
 					}
 				}
@@ -442,6 +471,7 @@ void ShowToast(const char* title, const char* subtitle, uint8_t menuIcon, bool a
 	g_toast.icon = menuIcon;
 	g_toast.amberDot = amberDot;
 	g_toast.isWelcome = false;
+	g_toast.isTrackerPrompt = false;
 	g_toast.skipFadeIn = wasLive;
 	g_toast.rev = ++s_toastRevSeq;
 	g_toast.startMs = now;
@@ -459,11 +489,38 @@ void ShowWelcomeToast(const char* name, const char* credit, uint32_t durationMs)
 	g_toast.icon = Menu::ICON_CHECK;
 	g_toast.amberDot = false;
 	g_toast.isWelcome = true;
+	g_toast.isTrackerPrompt = false;
 	g_toast.skipFadeIn = wasLive;
 	g_toast.rev = ++s_toastRevSeq;
 	g_toast.startMs = now;
 	g_toast.untilMs = now + (durationMs ? (uint64_t)durationMs : 6000ull);
 	if (!wasLive) g_toastBlur.Reset();
+}
+
+void ShowTrackerPromptToast(const char* title, uint32_t durationMs)
+{
+	uint64_t now = NowMs();
+	bool wasLive = (g_toast.untilMs > 0 && now < g_toast.untilMs);
+	snprintf(g_toast.title, sizeof(g_toast.title), "%s", title ? title : "Vehicle tracker");
+	g_toast.subtitle[0] = 0;
+	g_toast.credit[0] = 0;
+	g_toast.icon = Menu::ICON_SHIELD;
+	g_toast.amberDot = false;
+	g_toast.isWelcome = false;
+	g_toast.isTrackerPrompt = true;
+	g_toast.skipFadeIn = wasLive;
+	g_toast.rev = ++s_toastRevSeq;
+	g_toast.startMs = now;
+	g_toast.untilMs = now + (durationMs ? (uint64_t)durationMs : 5000ull);
+	if (!wasLive) g_toastBlur.Reset();
+}
+
+void DismissTrackerPromptToast()
+{
+	uint64_t now = NowMs();
+	if (g_toast.isTrackerPrompt && g_toast.untilMs > now + kToastFadeMs) {
+		g_toast.untilMs = now + kToastFadeMs;
+	}
 }
 
 bool ToastActive()

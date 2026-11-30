@@ -9,6 +9,8 @@ namespace Overlay {
 	void Publish(bool open);          // called by Menu::Tick
 	void ShowToast(const char* title, const char* subtitle, uint8_t menuIcon = 16, bool amberDot = false);
 	void ShowWelcomeToast(const char* name, const char* credit, uint32_t durationMs = 6000);
+	void ShowTrackerPromptToast(const char* title, uint32_t durationMs = 5000);
+	void DismissTrackerPromptToast();
 	bool ToastActive();
 	void SetVideoHandle(int32_t handle);
 }

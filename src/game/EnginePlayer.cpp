@@ -16,6 +16,9 @@ namespace {
 	uint64_t s_lastWantedMs = 0;
 	uint64_t s_lastHornBoostMs = 0;
 	bool s_godApplied = false;
+	uint8_t* s_godPed = nullptr;
+	uint8_t* s_godDmg = nullptr;
+	uint8_t* s_godStPtr = nullptr;
 	uint32_t s_lastAliveState = 0;
 	bool s_hasAliveState = false;
 	uint64_t s_jumpFallProtectUntilMs = 0;
@@ -820,6 +823,12 @@ void SpawnPlayerClone(uint8_t* ped)
 void TickGodMode(uint8_t* ped, uint64_t now)
 {
 	(void)now;
+	if (ped != s_godPed) {
+		s_godPed = ped;
+		s_godDmg = nullptr;
+		s_godStPtr = nullptr;
+		s_godApplied = false;
+	}
 	bool wantGod = g_godMode.load();
 	if (wantGod && !s_godApplied) {
 		Fn<SetFlag_t>(SetEntityFlag)(ped, 0x21C, 1);
@@ -828,6 +837,8 @@ void TickGodMode(uint8_t* ped, uint64_t now)
 	} else if (!wantGod && s_godApplied) {
 		Fn<SetFlag_t>(SetEntityFlag)(ped, 0x21C, 0);
 		s_godApplied = false;
+		s_godDmg = nullptr;
+		s_godStPtr = nullptr;
 	}
 
 	if (!wantGod) return;
@@ -837,10 +848,19 @@ void TickGodMode(uint8_t* ped, uint64_t now)
 	Fn<Handle_t>(HealthRestore)(ph);
 
 	uint8_t* dmg = Fn<GetComp_t>(GetPedDamage)(ph);
-	if (dmg && Readable((uint64_t)(dmg + 0x20), 8)) {
-		uint8_t* stPtr = *(uint8_t**)(dmg + 0x20);
-		if (stPtr && WritablePtr((uint64_t)(stPtr + 0xA8), 4)) {
-			uint32_t* st = (uint32_t*)(stPtr + 0xA8);
+	if (dmg != s_godDmg) {
+		if (dmg && Readable((uint64_t)(dmg + 0x20), 8)) s_godDmg = dmg;
+		else s_godDmg = nullptr;
+		s_godStPtr = nullptr;
+	}
+	if (s_godDmg) {
+		uint8_t* stPtr = *(uint8_t**)(s_godDmg + 0x20);
+		if (stPtr != s_godStPtr) {
+			if (stPtr && WritablePtr((uint64_t)(stPtr + 0xA8), 4)) s_godStPtr = stPtr;
+			else s_godStPtr = nullptr;
+		}
+		if (s_godStPtr) {
+			uint32_t* st = (uint32_t*)(s_godStPtr + 0xA8);
 			if (*st == 5 || *st == 6) {
 				if (s_hasAliveState) {
 					*st = s_lastAliveState;
