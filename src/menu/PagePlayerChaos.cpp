@@ -98,7 +98,7 @@ bool RenderPlayerChaosCheat(const char* key)
 		return true;
 	}
 	if (strcmp(key, "cash_zero") == 0) {
-		if (Menu::Action("Reset all money ($0)", locked, Menu::ICON_CASH_OFF, "cash_zero",
+		if (Menu::ConfirmAction("Reset all money ($0)", "Confirm reset to $0?", locked, Menu::ICON_CASH_OFF, "cash_zero",
 			"Resets all available cash, bank, savings, and stash accounts to $0.")) {
 			Engine::Queue(Op::ResetAllMoney);
 		}

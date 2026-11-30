@@ -3,6 +3,7 @@
 #include "overlay/Overlay.h"
 #include "core/PinStore.h"
 #include "core/Sound.h"
+#include <kernel.h>
 #include <pad.h>
 #include <stdio.h>
 #include <string.h>
@@ -12,8 +13,8 @@ namespace Menu {
 namespace {
 	const uint32_t kOpen = SCE_PAD_BUTTON_R3 | SCE_PAD_BUTTON_RIGHT;
 	const uint32_t kUsed = SCE_PAD_BUTTON_UP | SCE_PAD_BUTTON_DOWN | SCE_PAD_BUTTON_LEFT | SCE_PAD_BUTTON_RIGHT |
-		SCE_PAD_BUTTON_CROSS | SCE_PAD_BUTTON_CIRCLE | SCE_PAD_BUTTON_SQUARE |
-		SCE_PAD_BUTTON_L1 | SCE_PAD_BUTTON_R1 | SCE_PAD_BUTTON_R3;
+		SCE_PAD_BUTTON_CROSS | SCE_PAD_BUTTON_CIRCLE | SCE_PAD_BUTTON_SQUARE | SCE_PAD_BUTTON_TRIANGLE |
+		SCE_PAD_BUTTON_L1 | SCE_PAD_BUTTON_R1 | SCE_PAD_BUTTON_L2 | SCE_PAD_BUTTON_R2 | SCE_PAD_BUTTON_R3;
 	const int kMaxTabs = 8, kMaxDepth = 8, kMaxItems = 300;
 
 	struct TabDef {
@@ -41,10 +42,34 @@ namespace {
 	Item s_items[kMaxItems];
 	int s_count = 0;
 
-	bool s_select = false, s_left = false, s_right = false, s_pinToggle = false;
+	bool s_select = false, s_left = false, s_right = false, s_pinToggle = false, s_triPress = false;
 	bool s_letterNav = false;
 	Page s_next = nullptr;
 	const char* s_nextTitle = nullptr;
+
+	int s_confirmTab = -1, s_confirmDepth = -1, s_confirmRow = -1;
+	uint64_t s_confirmUntilMs = 0;
+
+	int s_shakeTab = -1, s_shakeDepth = -1, s_shakeRow = -1;
+	uint64_t s_shakeStartMs = 0;
+
+	inline uint64_t NowMs() { return sceKernelGetProcessTime() / 1000; }
+
+	void ClearConfirm()
+	{
+		s_confirmTab = -1;
+		s_confirmDepth = -1;
+		s_confirmRow = -1;
+		s_confirmUntilMs = 0;
+	}
+
+	void TriggerDeniedShake()
+	{
+		s_shakeTab = s_curTab;
+		s_shakeDepth = s_depth;
+		s_shakeRow = s_stack[s_depth].selected;
+		s_shakeStartMs = NowMs();
+	}
 
 	inline char UpperCh(char c)
 	{
@@ -102,6 +127,7 @@ namespace {
 		it->value[0] = 0;
 		snprintf(it->desc, sizeof(it->desc), "%s", desc ? desc : "");
 		it->pinKey[0] = 0;
+		it->crossLabel[0] = 0;
 		it->icon = icon;
 		it->keyBtn = BTN_NONE;
 		it->intStyle = INT_PLAIN;
@@ -116,6 +142,9 @@ namespace {
 		it->isToggle = false;
 		it->isInt = false;
 		it->isSpawn = false;
+		it->hasTriSave = false;
+		it->hasSqClear = false;
+		it->confirming = false;
 		return it;
 	}
 
@@ -164,6 +193,39 @@ namespace {
 		return tgt;
 	}
 
+	int StepSectionOrPage(int from, int dir)
+	{
+		if (s_count <= 0) return 0;
+		int secStarts[16];
+		int secCount = 0;
+		for (int i = 0; i < s_count; i++) {
+			if (s_items[i].isSection && i + 1 < s_count && !s_items[i + 1].isSection) {
+				if (secCount < 16) secStarts[secCount++] = i + 1;
+			}
+		}
+		if (secCount >= 2) {
+			if (dir > 0) {
+				for (int s = 0; s < secCount; s++) {
+					if (secStarts[s] > from) return secStarts[s];
+				}
+				return secStarts[0];
+			} else {
+				for (int s = secCount - 1; s >= 0; s--) {
+					if (secStarts[s] < from) return secStarts[s];
+				}
+				return secStarts[secCount - 1];
+			}
+		}
+		int idx = from;
+		for (int step = 0; step < 6; step++) {
+			int nxt = idx + dir;
+			while (nxt >= 0 && nxt < s_count && s_items[nxt].isSection) nxt += dir;
+			if (nxt < 0 || nxt >= s_count) break;
+			idx = nxt;
+		}
+		return idx;
+	}
+
 	void BuildPage()
 	{
 		if (!s_initedTab || !IsTabVisible(s_curTab)) {
@@ -188,7 +250,7 @@ namespace {
 
 	void BuildPageWithoutInput()
 	{
-		s_select = s_left = s_right = s_pinToggle = false;
+		s_select = s_left = s_right = s_pinToggle = s_triPress = false;
 		BuildPage();
 	}
 
@@ -240,6 +302,8 @@ void Close(uint32_t releaseMask)
 		s_tabs[s_curTab].savedScroll = s_stack[0].scrollFirst;
 	}
 	s_open = false;
+	ClearConfirm();
+	s_shakeStartMs = 0;
 	Input::Block(0);
 	if (releaseMask) Input::BlockUntilReleased(releaseMask);
 }
@@ -273,6 +337,7 @@ void Tick()
 	}
 
 	if (pressed & SCE_PAD_BUTTON_CIRCLE) {
+		ClearConfirm();
 		if (s_depth > 0) {
 			s_depth--;
 			BuildPageWithoutInput();
@@ -288,6 +353,7 @@ void Tick()
 	bool tabPrev = Input::Repeat(SCE_PAD_BUTTON_L1);
 	bool tabNext = Input::Repeat(SCE_PAD_BUTTON_R1);
 	if (tabPrev || tabNext) {
+		ClearConfirm();
 		int nxtTab = StepVisibleTab(s_curTab, tabNext ? +1 : -1);
 		if (nxtTab != s_curTab || s_depth > 0) {
 			ActivateTab(nxtTab);
@@ -300,18 +366,21 @@ void Tick()
 
 	s_select = (pressed & SCE_PAD_BUTTON_CROSS) != 0;
 	s_pinToggle = (pressed & SCE_PAD_BUTTON_SQUARE) != 0;
+	s_triPress = (pressed & SCE_PAD_BUTTON_TRIANGLE) != 0;
 	s_left = Input::Repeat(SCE_PAD_BUTTON_LEFT);
 	s_right = Input::Repeat(SCE_PAD_BUTTON_RIGHT) && !(held & SCE_PAD_BUTTON_R3);
 	bool up = Input::Repeat(SCE_PAD_BUTTON_UP);
 	bool down = Input::Repeat(SCE_PAD_BUTTON_DOWN);
+	bool pagePrev = Input::Repeat(SCE_PAD_BUTTON_L2);
+	bool pageNext = Input::Repeat(SCE_PAD_BUTTON_R2);
 	BuildPage();
 	if (!s_open) {
 		Overlay::Publish(false);
 		return;
 	}
 
-	// If pin/unpin modified the Pinned tab (or hid it), rebuild immediately
-	if (s_pinToggle) {
+	// If pin/unpin or direct slot action modified state, rebuild cleanly
+	if (s_pinToggle || s_triPress) {
 		if (!IsTabVisible(s_curTab)) ActivateTab(FirstVisibleTab());
 		BuildPageWithoutInput();
 	}
@@ -322,14 +391,21 @@ void Tick()
 		bool curIsInt = s_items[curLvl.selected].isInt;
 		if (up)   curLvl.selected = StepSelectable(curLvl.selected, -1);
 		if (down) curLvl.selected = StepSelectable(curLvl.selected, +1);
+		if (pagePrev) curLvl.selected = StepSectionOrPage(curLvl.selected, -1);
+		if (pageNext) curLvl.selected = StepSectionOrPage(curLvl.selected, +1);
 		if (s_letterNav && !curIsInt && (s_left || s_right)) {
 			int nxt = StepLetterGroup(curLvl.selected, s_right ? +1 : -1);
 			if (nxt != curLvl.selected) curLvl.selected = nxt;
 		}
-		if (curLvl.selected != prevSel) Sound::Play(Sound::MOVE);
+		if (curLvl.selected != prevSel) {
+			ClearConfirm();
+			s_shakeStartMs = 0;
+			Sound::Play(Sound::MOVE);
+		}
 	}
 
 	if (s_next && s_depth < kMaxDepth - 1) {
+		ClearConfirm();
 		Level& n = s_stack[++s_depth];
 		n.page = s_next;
 		snprintf(n.title, sizeof(n.title), "%s", s_nextTitle);
@@ -347,11 +423,12 @@ bool Action(const char* text, bool disabled, uint8_t icon, const char* pinKey, c
 	if (!it) return false;
 	it->keyBtn = keyBtn;
 	it->isSpawn = isSpawn;
-	it->hasChevron = !isSpawn;
+	it->hasChevron = !isSpawn && !disabled;
 	if (badge && badge[0]) snprintf(it->value, sizeof(it->value), "%s", badge);
 	HandlePin(it, pinKey);
 	if (Current() && s_select) {
 		if (disabled) {
+			TriggerDeniedShake();
 			Sound::Play(Sound::DENIED);
 			return false;
 		}
@@ -359,6 +436,93 @@ bool Action(const char* text, bool disabled, uint8_t icon, const char* pinKey, c
 		return true;
 	}
 	return false;
+}
+
+bool ConfirmAction(const char* text, const char* confirmText, bool disabled, uint8_t icon, const char* pinKey, const char* desc)
+{
+	int rowIdx = s_count;
+	uint64_t now = NowMs();
+	if (s_confirmUntilMs > 0 && now >= s_confirmUntilMs) ClearConfirm();
+	bool armed = !disabled && (s_confirmTab == s_curTab && s_confirmDepth == s_depth && s_confirmRow == rowIdx && now < s_confirmUntilMs);
+
+	Item* it = Add(armed ? confirmText : text, disabled, icon, false,
+		armed ? "Press Cross again to confirm, or move away to cancel." : desc);
+	if (!it) return false;
+	it->hasChevron = !disabled && !armed;
+	it->confirming = armed;
+	if (armed) {
+		snprintf(it->value, sizeof(it->value), "CONFIRM");
+		snprintf(it->crossLabel, sizeof(it->crossLabel), "CONFIRM");
+	}
+	HandlePin(it, pinKey);
+
+	if (Current() && s_select) {
+		if (disabled) {
+			TriggerDeniedShake();
+			Sound::Play(Sound::DENIED);
+			return false;
+		}
+		if (!armed) {
+			s_confirmTab = s_curTab;
+			s_confirmDepth = s_depth;
+			s_confirmRow = rowIdx;
+			s_confirmUntilMs = now + 3000u;
+			snprintf(it->text, sizeof(it->text), "%s", confirmText ? confirmText : text);
+			snprintf(it->desc, sizeof(it->desc), "Press Cross again to confirm, or move away to cancel.");
+			snprintf(it->value, sizeof(it->value), "CONFIRM");
+			snprintf(it->crossLabel, sizeof(it->crossLabel), "CONFIRM");
+			it->hasChevron = false;
+			it->confirming = true;
+			Sound::Play(Sound::SELECT);
+			return false;
+		}
+		ClearConfirm();
+		Sound::Play(Sound::ACTIVATE);
+		return true;
+	}
+	return false;
+}
+
+SlotResult SlotAction(const char* text, bool occupied, bool disabled, uint8_t icon, const char* badge, const char* desc)
+{
+	Item* it = Add(text, disabled, icon, false, desc);
+	if (!it) return SLOT_NONE;
+	it->hasChevron = !disabled;
+	it->hasTriSave = !disabled && occupied;
+	it->hasSqClear = !disabled && occupied;
+	if (!disabled) snprintf(it->crossLabel, sizeof(it->crossLabel), "%s", occupied ? "WARP" : "SAVE");
+	if (badge && badge[0]) snprintf(it->value, sizeof(it->value), "%s", badge);
+
+	if (Current()) {
+		if (s_select) {
+			if (disabled) {
+				TriggerDeniedShake();
+				Sound::Play(Sound::DENIED);
+				return SLOT_NONE;
+			}
+			Sound::Play(Sound::ACTIVATE);
+			return SLOT_CROSS;
+		}
+		if (s_triPress) {
+			if (disabled) {
+				TriggerDeniedShake();
+				Sound::Play(Sound::DENIED);
+				return SLOT_NONE;
+			}
+			Sound::Play(Sound::ACTIVATE);
+			return SLOT_TRIANGLE;
+		}
+		if (s_pinToggle && occupied) {
+			if (disabled) {
+				TriggerDeniedShake();
+				Sound::Play(Sound::DENIED);
+				return SLOT_NONE;
+			}
+			Sound::Play(Sound::DEACTIVATE);
+			return SLOT_SQUARE;
+		}
+	}
+	return SLOT_NONE;
 }
 
 bool Toggle(const char* text, bool* value, bool disabled, uint8_t icon, const char* pinKey, const char* desc, uint8_t keyBtn)
@@ -371,6 +535,7 @@ bool Toggle(const char* text, bool* value, bool disabled, uint8_t icon, const ch
 	bool changed = false;
 	if (Current() && s_select) {
 		if (disabled) {
+			TriggerDeniedShake();
 			Sound::Play(Sound::DENIED);
 		} else {
 			*value = !*value;
@@ -395,6 +560,7 @@ bool Int(const char* text, int* value, int min, int max, int step, bool disabled
 	bool changed = false;
 	if (Current()) {
 		if (disabled && (s_select || s_left || s_right)) {
+			TriggerDeniedShake();
 			Sound::Play(Sound::DENIED);
 		} else if (!disabled) {
 			if (s_left)  { *value = *value - step < min ? max : *value - step; changed = true; Sound::Play(Sound::MOVE); }
@@ -425,6 +591,7 @@ bool Choice(const char* text, int* value, const char* const* labels, int count, 
 	bool changed = false;
 	if (Current()) {
 		if (disabled && (s_select || s_left || s_right)) {
+			TriggerDeniedShake();
 			Sound::Play(Sound::DENIED);
 		} else if (!disabled) {
 			if (s_left)  { *value = (*value - 1 < 0) ? (count - 1) : (*value - 1); changed = true; Sound::Play(Sound::MOVE); }
@@ -500,5 +667,22 @@ const Item& GetItem(int i) { return s_items[i]; }
 int Selected() { return s_stack[s_depth].selected; }
 int ScrollFirst() { return s_stack[s_depth].scrollFirst; }
 void SetScrollFirst(int first) { s_stack[s_depth].scrollFirst = first; }
+
+int8_t DeniedShakeOffset()
+{
+	if (!s_shakeStartMs) return 0;
+	if (s_shakeTab != s_curTab || s_shakeDepth != s_depth || s_shakeRow != s_stack[s_depth].selected) {
+		s_shakeStartMs = 0;
+		return 0;
+	}
+	uint64_t el = NowMs() - s_shakeStartMs;
+	if (el >= 210u) {
+		s_shakeStartMs = 0;
+		return 0;
+	}
+	static const int8_t kWave[7] = { -10, 10, -8, 7, -5, 3, 0 };
+	uint32_t idx = (uint32_t)(el / 30u);
+	return (idx < 7u) ? kWave[idx] : 0;
+}
 
 }

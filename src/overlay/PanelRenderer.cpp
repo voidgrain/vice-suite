@@ -21,6 +21,33 @@ namespace {
 	bool     s_panelLastHasDesc[2] = {};
 	uint32_t s_revSeq = 0;
 
+	// Weighted UI motion state (60 Hz fixed-point interpolation on MainThread)
+	bool     s_animValid = false;
+	uint64_t s_animLastMs = 0;
+	int      s_animScroll256 = 0;
+	int      s_animBarY256 = 0;
+	int      s_animTabX0_256 = 0;
+	int      s_animTabX1_256 = 0;
+	int      s_animLastTab = -1;
+	int      s_animLastDepth = -1;
+	bool     s_animLastLetterNav = false;
+	char     s_animLastTitle[48] = {};
+
+	inline int EaseFixed256(int cur256, int targetPx, uint64_t dtMs, uint64_t tauMs)
+	{
+		int tgt256 = targetPx << 8;
+		int diff = tgt256 - cur256;
+		if (diff >= -384 && diff <= 384) return tgt256;
+		int alpha = (int)((dtMs * 256u) / (dtMs + tauMs));
+		if (alpha < 32) alpha = 32;
+		if (alpha > 224) alpha = 224;
+		int step = (diff * alpha) >> 8;
+		if (step == 0) step = (diff > 0) ? 256 : -256;
+		int next = cur256 + step;
+		if ((diff > 0 && next > tgt256) || (diff < 0 && next < tgt256)) return tgt256;
+		return next;
+	}
+
 	inline void BlendBandPx(uint32_t idx, uint8_t r, uint8_t g, uint8_t b, uint8_t a)
 	{
 		BlendBandPxBuf(s_band, s_wBand, idx, r, g, b, a);
@@ -66,7 +93,9 @@ namespace {
 			memset(s_wBand, 255, sizeof(s_wBand));
 
 			const char* closeLbl = (s.depth > 0) ? "BACK" : "CLOSE";
-			const char* actLbl = s.selIsToggle ? "TOGGLE" : (s.selIsSpawn ? "SPAWN" : (s.selIsInt ? "APPLY" : "SELECT"));
+			const char* actLbl = s.selCrossLbl[0]
+				? s.selCrossLbl
+				: (s.selIsToggle ? "TOGGLE" : (s.selIsSpawn ? "SPAWN" : (s.selIsInt ? "APPLY" : "SELECT")));
 			const char* pinLbl = s.selPinned ? "UNPIN" : "PIN";
 
 			int pyText = (int)cardH + 26;
@@ -112,7 +141,9 @@ namespace {
 
 			drawPromptCircle(closeLbl, 1, 244, 244, 246);
 			if (!s.selDisabled) drawPromptCircle(actLbl, 0, 244, 244, 246);
-			if (s.selPinnable) drawPromptCircle(pinLbl, 2, 244, 244, 246);
+			if (s.selHasTriSave) drawPromptCircle("SAVE", 3, 244, 244, 246);
+			if (s.selHasSqClear) drawPromptCircle("CLEAR", 2, 244, 244, 246);
+			else if (s.selPinnable) drawPromptCircle(pinLbl, 2, 244, 244, 246);
 			else if (s.selIsInt) drawPromptDpad("ADJUST");
 			return;
 		}
@@ -176,12 +207,19 @@ namespace {
 				titleMaxX = cx - 24;
 			}
 
+			int titleX = 212;
+			int titleY = s.subTitle[0] ? 44 : 62;
+			if (s.depth > 0) {
+				BlitMask4(UiAssets::kChevLeftData, UiAssets::kChevW, UiAssets::kChevH,
+					titleX, titleY + 11, gy, titleMaxX, 248, 247, 252, 130);
+				titleX += 28;
+			}
 			if (s.subTitle[0]) {
-				DrawTextBand(FONT_TITLE, s.title, 212, 44, gy, titleMaxX, 248, 247, 252);
+				DrawTextBand(FONT_TITLE, s.title, titleX, titleY, gy, titleMaxX, 248, 247, 252);
 				DrawTextBand(FONT_SMALL, s.subTitle, 212, 95, gy, titleMaxX,
 					pal.textDim[0], pal.textDim[1], pal.textDim[2], 215);
 			} else {
-				DrawTextBand(FONT_TITLE, s.title, 212, 62, gy, titleMaxX, 248, 247, 252);
+				DrawTextBand(FONT_TITLE, s.title, titleX, titleY, gy, titleMaxX, 248, 247, 252);
 			}
 		}
 
@@ -225,8 +263,6 @@ namespace {
 
 					if (t.active) {
 						DrawRoundedRectBand(sx0 + 8, (int)tabTop + 16, sx1 - 8, (int)tabTop + 84, 14, gy, 255, 255, 255, 22);
-						DrawRoundedRectBand(sx0 + 20, (int)tabBot - 5, sx1 - 20, (int)tabBot, 2, gy,
-							pal.accent[0], pal.accent[1], pal.accent[2], 255);
 					}
 
 					if (t.icon > 0 && t.icon < UiAssets::kIconCount) {
@@ -243,6 +279,10 @@ namespace {
 					if (t.hasActiveCheats) {
 						DrawDotBand(scx + 22, (int)tabTop + 29, 6, gy, pal.amber[0], pal.amber[1], pal.amber[2], 255);
 					}
+				}
+				if (s.tabBarX1 > s.tabBarX0) {
+					DrawRoundedRectBand((int)s.tabBarX0, (int)tabBot - 5, (int)s.tabBarX1, (int)tabBot, 2, gy,
+						pal.accent[0], pal.accent[1], pal.accent[2], 255);
 				}
 			}
 		}
@@ -281,31 +321,20 @@ namespace {
 			}
 		}
 
-		// 5. Variable-Height Rows + Concentric Light-Frost Selection Bar
+		// 5. Variable-Height Rows + Weighted Gliding Light-Frost Selection Bar
 		if (gy + 8 > s.bodyTop && gy < s.bodyBot) {
 			bool hasScroll = (s.maxScroll > 0);
 			const int barX0 = 24;
-			const int barX1 = (int)kW - (hasScroll ? 44 : 24);
+			const int barX1 = (int)kW - 44; // constant gutter across scrolling & non-scrolling tabs
 			const int barW = barX1 - barX0;
 
-			for (int r = 0; r < s.count; r++) {
-				int ry0 = (int)s.rowY[r];
-				int rH = (int)s.rowH[r];
-				int ry1 = ry0 + rH;
-				if (ry1 <= (int)gy || ry0 >= (int)(gy + 8)) continue;
-
-				const Menu::Item& it = s.items[r];
-				bool sel = (s.first + r == s.selected);
-
-				if (it.isSection) {
-					DrawTextBand(FONT_SMALL, it.text, kPadL, ry0 + 18, gy, barX1,
-						pal.accent[0], pal.accent[1], pal.accent[2], 225, true);
-					continue;
-				}
-
-				if (sel) {
-					int by0 = (int)ry0 + 3;
-					int by1 = (int)ry1 - 3;
+			// Render gliding light-frost focus pill behind rows
+			int fBarY0 = (int)s.selBarY;
+			int fBarY1 = fBarY0 + (int)kRowH;
+			if (s.count > 0 && s.visSel > 0) {
+				int by0 = fBarY0 + 3;
+				int by1 = fBarY1 - 3;
+				if ((int)gy < by1 && (int)(gy + 8) > by0) {
 					const int rad = 17;
 					const int r2 = rad * rad;
 					int inL = barX0 + rad, inR = barX1 - 1 - rad;
@@ -332,19 +361,41 @@ namespace {
 						}
 					}
 				}
+			}
 
-				const uint8_t* fg = sel ? pal.textDark : (it.disabled ? pal.textDim : pal.textLight);
-				int textX = kPadL;
+			for (int r = 0; r < s.count; r++) {
+				int ry0 = (int)s.rowY[r];
+				int rH = (int)s.rowH[r];
+				int ry1 = ry0 + rH;
+				if (ry1 <= (int)gy || ry0 >= (int)(gy + 8)) continue;
+
+				const Menu::Item& it = s.items[r];
+				bool sel = (s.first + r == s.selected);
+
+				if (it.isSection) {
+					DrawTextBand(FONT_SMALL, it.text, kPadL, ry0 + 18, gy, barX1,
+						pal.accent[0], pal.accent[1], pal.accent[2], 225, true);
+					continue;
+				}
+
+				// Overlap-safe foreground polarity so text never turns illegible mid-glide
+				int ovT = ry0 > fBarY0 ? ry0 : fBarY0;
+				int ovB = ry1 < fBarY1 ? ry1 : fBarY1;
+				bool dark = (ovB - ovT) > (rH / 2);
+				int shake = (sel && s.selShakeX != 0) ? (int)s.selShakeX : 0;
+
+				const uint8_t* fg = dark ? pal.textDark : (it.disabled ? pal.textDim : pal.textLight);
+				int textX = kPadL + shake;
 
 				if (it.icon > 0 && it.icon < UiAssets::kIconCount) {
-					uint32_t iconIdx = (uint32_t)it.icon * 2u + (sel ? 1u : 0u);
+					uint32_t iconIdx = (uint32_t)it.icon * 2u + (dark ? 1u : 0u);
 					const uint8_t* iconMask = UiAssets::kIconData + iconIdx * UiAssets::kIconStrideBytes;
 					int iy = (int)ry0 + ((int)rH - (int)UiAssets::kIconSize) / 2;
 					BlitMask4(iconMask, UiAssets::kIconSize, UiAssets::kIconSize,
 						textX, iy, gy, textX + (int)UiAssets::kIconSize + 4,
-						fg[0], fg[1], fg[2], sel ? 255 : (it.disabled ? 140 : 210));
+						fg[0], fg[1], fg[2], dark ? (it.disabled ? 150 : 255) : (it.disabled ? 140 : 210));
 					if (it.pinned) {
-						if (sel) {
+						if (dark) {
 							DrawDotBand(textX + 2, iy + 2, 10, gy, pal.selL[0], pal.selL[1], pal.selL[2], 255);
 							DrawDotBand(textX + 2, iy + 2, 7, gy, pal.amberDark[0], pal.amberDark[1], pal.amberDark[2], 255);
 						} else {
@@ -355,7 +406,8 @@ namespace {
 					textX += 68;
 				}
 
-				int rightCursor = hasScroll ? (barX1 - 28) : ((int)kW - kPadR);
+				int rightCursor = barX1 - 28 + shake;
+				if (rightCursor > barX1 - 12) rightCursor = barX1 - 12;
 				int textLimit = rightCursor;
 				int midY = (int)ry0 + (int)rH / 2;
 
@@ -363,19 +415,19 @@ namespace {
 					int vw = (int)s.valueW[r];
 					int vx = rightCursor - vw;
 					int vy = (int)ry0 + ((int)rH - (int)UiAssets::kFontSmallHeight) / 2;
-					const uint8_t* vc = sel ? pal.textDark : pal.textLight;
+					const uint8_t* vc = dark ? pal.textDark : pal.textLight;
 					if (it.activeVal) {
-						const uint8_t* dc = sel ? pal.accentDark : pal.accent;
+						const uint8_t* dc = dark ? pal.accentDark : pal.accent;
 						DrawTextBand(FONT_SMALL, it.value, vx, vy, gy, rightCursor, vc[0], vc[1], vc[2]);
 						DrawDotBand(vx - 18, midY, 7, gy, dc[0], dc[1], dc[2]);
 						textLimit = vx - 40;
 					} else {
-						DrawTextBand(FONT_SMALL, it.value, vx, vy, gy, rightCursor, vc[0], vc[1], vc[2], sel ? 136 : 118);
+						DrawTextBand(FONT_SMALL, it.value, vx, vy, gy, rightCursor, vc[0], vc[1], vc[2], dark ? 136 : 118);
 						textLimit = vx - 24;
 					}
 				} else if (it.isInt) {
-					const uint8_t* vc = sel ? pal.textDark : pal.textLight;
-					uint8_t arrA = sel ? 135 : 115;
+					const uint8_t* vc = dark ? pal.textDark : pal.textLight;
+					uint8_t arrA = dark ? 135 : 115;
 					int arrY = midY - (int)UiAssets::kChevH / 2;
 					int arrRX = rightCursor - (int)UiAssets::kChevW;
 					BlitMask4(UiAssets::kChevRightData, UiAssets::kChevW, UiAssets::kChevH,
@@ -390,7 +442,7 @@ namespace {
 						int sy0 = midY - (int)UiAssets::kStarSize / 2;
 						for (int st = 0; st < maxStars; st++) {
 							bool filled = (st < it.intVal);
-							uint8_t sa = filled ? 255 : (sel ? 52 : 58);
+							uint8_t sa = filled ? 255 : (dark ? 52 : 58);
 							BlitMask4(UiAssets::kStarData, UiAssets::kStarSize, UiAssets::kStarSize,
 								sx0 + st * starStep, sy0, gy, curX, vc[0], vc[1], vc[2], sa);
 						}
@@ -406,7 +458,7 @@ namespace {
 						int trX0 = curX - trW;
 						int trY0 = midY - 4;
 						int trY1 = midY + 5;
-						DrawRoundedRectBand(trX0, trY0, curX, trY1, 4, gy, vc[0], vc[1], vc[2], sel ? 42 : 48);
+						DrawRoundedRectBand(trX0, trY0, curX, trY1, 4, gy, vc[0], vc[1], vc[2], dark ? 42 : 48);
 						int span = (int)it.intMax - (int)it.intMin;
 						int fillW = (span > 0) ? (((int)it.intVal - (int)it.intMin) * trW) / span : trW;
 						if (fillW < 0) fillW = 0;
@@ -426,43 +478,45 @@ namespace {
 						arrLX, arrY, gy, curX, vc[0], vc[1], vc[2], arrA);
 					textLimit = arrLX - 20;
 				} else if (it.isSpawn) {
-					if (sel) {
+					if (dark) {
 						int sw = (int)MeasureUpperText(FONT_SMALL, "SPAWN");
 						int sx = rightCursor - sw;
 						int sy = (int)ry0 + ((int)rH - (int)UiAssets::kFontSmallHeight) / 2;
 						DrawTextBand(FONT_SMALL, "SPAWN", sx, sy, gy, rightCursor,
 							pal.textDark[0], pal.textDark[1], pal.textDark[2], 185, true);
 						textLimit = sx - 20;
-						if (it.pinned) {
-							DrawDotBand(sx - 18, midY, 7, gy, pal.amberDark[0], pal.amberDark[1], pal.amberDark[2]);
-							textLimit = sx - 38;
-						}
 					} else {
 						int chevX = rightCursor - (int)UiAssets::kChevW;
 						BlitMask4(UiAssets::kChevRightData, UiAssets::kChevW, UiAssets::kChevH,
 							chevX, midY - (int)UiAssets::kChevH / 2, gy, rightCursor,
 							pal.textLight[0], pal.textLight[1], pal.textLight[2], 88);
-						textLimit = chevX - 18;
-						if (it.pinned) {
-							DrawDotBand(chevX - 18, midY, 7, gy, pal.amber[0], pal.amber[1], pal.amber[2]);
-							textLimit = chevX - 38;
+						int rc = chevX - 16;
+						if (it.value[0]) {
+							int vw = (int)s.valueW[r];
+							int vx = rc - vw;
+							int vy = (int)ry0 + ((int)rH - (int)UiAssets::kFontSmallHeight) / 2;
+							DrawTextBand(FONT_SMALL, it.value, vx, vy, gy, rc,
+								pal.textDim[0], pal.textDim[1], pal.textDim[2], 185);
+							rc = vx - 20;
 						}
+						textLimit = rc;
 					}
 				} else {
 					if (it.hasChevron) {
 						int chevX = rightCursor - (int)UiAssets::kChevW;
-						const uint8_t* cc = sel ? pal.textDark : pal.textLight;
+						const uint8_t* cc = dark ? pal.textDark : pal.textLight;
 						BlitMask4(UiAssets::kChevRightData, UiAssets::kChevW, UiAssets::kChevH,
 							chevX, midY - (int)UiAssets::kChevH / 2, gy, rightCursor,
-							cc[0], cc[1], cc[2], sel ? 175 : 88);
+							cc[0], cc[1], cc[2], dark ? 175 : 88);
 						rightCursor = chevX - 16;
 					}
 					if (it.value[0]) {
 						int vw = (int)s.valueW[r];
 						int vx = rightCursor - vw;
 						int vy = (int)ry0 + ((int)rH - (int)UiAssets::kFontSmallHeight) / 2;
-						const uint8_t* vc = sel ? pal.textDark : pal.textDim;
-						DrawTextBand(FONT_SMALL, it.value, vx, vy, gy, rightCursor, vc[0], vc[1], vc[2], sel ? 200 : 210);
+						const uint8_t* vc = dark ? pal.textDark : pal.textDim;
+						uint8_t va = it.disabled ? (dark ? 135 : 155) : (dark ? 200 : 210);
+						DrawTextBand(FONT_SMALL, it.value, vx, vy, gy, rightCursor, vc[0], vc[1], vc[2], va);
 						rightCursor = vx - 20;
 					}
 					textLimit = rightCursor;
@@ -473,7 +527,8 @@ namespace {
 				if (it.keyBtn >= Menu::BTN_CROSS && it.keyBtn <= Menu::BTN_L3) {
 					lblLimit -= (int)UiAssets::kBtnInlineSize + 18;
 				}
-				DrawTextBand(FONT_MAIN, it.text, textX, ty, gy, lblLimit, fg[0], fg[1], fg[2]);
+				uint8_t txtA = (dark && it.disabled) ? 145 : 255;
+				DrawTextBand(FONT_MAIN, it.text, textX, ty, gy, lblLimit, fg[0], fg[1], fg[2], txtA);
 				if (it.keyBtn >= Menu::BTN_CROSS && it.keyBtn <= Menu::BTN_L3) {
 					int tw = (int)MeasureText(FONT_MAIN, it.text);
 					int btnX = textX + tw + 14;
@@ -483,29 +538,35 @@ namespace {
 						BlitMask4(UiAssets::kBtnInlineData + bIdx * UiAssets::kBtnInlineStrideBytes,
 							UiAssets::kBtnInlineSize, UiAssets::kBtnInlineSize,
 							btnX, btnY, gy, textLimit,
-							fg[0], fg[1], fg[2], sel ? 225 : (it.disabled ? 130 : 210));
+							fg[0], fg[1], fg[2], dark ? 225 : (it.disabled ? 130 : 210));
 					}
 				}
 			}
 
-			// Scroll viewport clip + soft top/bottom dissolve
-			if (s.fadeTop || s.fadeBot || gy < s.bodyTop || gy + 8 > s.bodyBot) {
-				const uint32_t fadeH = 44u;
+			// Flush edge-to-edge viewport clip + C1 smoothstep top/bottom dissolve
+			if (s.fadeTopStrength > 0 || s.fadeBotStrength > 0 || gy < s.bodyTop || gy + 8 > s.bodyBot) {
+				const uint32_t fadeH = kScrollFadeH;
 				for (uint32_t dy = 0; dy < 8; dy++) {
 					uint32_t y = gy + dy;
 					uint32_t fa = 0u;
 					if (y < s.bodyTop || y >= s.bodyBot) {
 						fa = 255u;
 					} else {
-						if (s.fadeTop && y < s.bodyTop + fadeH) {
+						if (s.fadeTopStrength > 0 && y < s.bodyTop + fadeH) {
 							uint32_t d = y - s.bodyTop;
 							uint32_t u = ((fadeH - d) * 255u) / fadeH;
-							fa = (d < 4u) ? 255u : (((u * u) / 255u) * 210u) / 255u;
+							uint32_t u2 = (u * u + 127u) / 255u;
+							uint32_t sm = (u2 * (765u - 2u * u) + 127u) / 255u;
+							if (sm > 255u) sm = 255u;
+							fa = (sm * (uint32_t)s.fadeTopStrength + 127u) / 255u;
 						}
-						if (s.fadeBot && y + fadeH >= s.bodyBot) {
+						if (s.fadeBotStrength > 0 && y + fadeH >= s.bodyBot) {
 							uint32_t d = (s.bodyBot - 1u) - y;
 							uint32_t u = ((fadeH - d) * 255u) / fadeH;
-							uint32_t fb = (d < 4u) ? 255u : (((u * u) / 255u) * 210u) / 255u;
+							uint32_t u2 = (u * u + 127u) / 255u;
+							uint32_t sm = (u2 * (765u - 2u * u) + 127u) / 255u;
+							if (sm > 255u) sm = 255u;
+							uint32_t fb = (sm * (uint32_t)s.fadeBotStrength + 127u) / 255u;
 							if (fb > fa) fa = fb;
 						}
 					}
@@ -534,7 +595,7 @@ namespace {
 
 			if (hasScroll) {
 				int trX0 = (int)kW - 22, trX1 = (int)kW - 16;
-				int trY0 = (int)s.bodyTop + 14, trY1 = (int)s.bodyBot - 14;
+				int trY0 = (int)s.bodyTop + 20, trY1 = (int)s.bodyBot - 20;
 				int trH = trY1 - trY0;
 				DrawRoundedRectBand(trX0, trY0, trX1, trY1, 3, gy, 255, 255, 255, 24);
 				int thumbH = (s.contentH > 0) ? (int)(((uint64_t)trH * s.viewH) / s.contentH) : trH;
@@ -591,7 +652,11 @@ namespace {
 		       ((uint32_t)s.selPinnable << 4) |
 		       ((uint32_t)s.selPinned << 5) |
 		       ((uint32_t)s.letterNav << 6) |
-		       (((uint32_t)(s.depth > 0 ? 1 : 0)) << 7);
+		       (((uint32_t)(s.depth > 0 ? 1 : 0)) << 7) |
+		       ((uint32_t)s.selHasTriSave << 8) |
+		       ((uint32_t)s.selHasSqClear << 9) |
+		       ((uint32_t)s.selConfirming << 10) |
+		       (((uint32_t)(uint8_t)s.selCrossLbl[0]) << 12);
 	}
 
 	bool SnapshotMatches(const Snapshot& a, const Snapshot& b)
@@ -602,13 +667,18 @@ namespace {
 			a.selPinnable != b.selPinnable || a.selPinned != b.selPinned ||
 			a.selDisabled != b.selDisabled || a.selIsToggle != b.selIsToggle ||
 			a.selIsInt != b.selIsInt || a.selIsSpawn != b.selIsSpawn ||
+			a.selHasTriSave != b.selHasTriSave || a.selHasSqClear != b.selHasSqClear ||
+			a.selConfirming != b.selConfirming ||
 			a.letterNav != b.letterNav || a.azCount != b.azCount || a.azActive != b.azActive ||
 			a.selPos != b.selPos || a.selTotal != b.selTotal || a.visSel != b.visSel ||
 			a.scrollPx != b.scrollPx || a.maxScroll != b.maxScroll ||
-			a.fadeTop != b.fadeTop || a.fadeBot != b.fadeBot ||
+			a.fadeTopStrength != b.fadeTopStrength || a.fadeBotStrength != b.fadeBotStrength ||
+			a.selBarY != b.selBarY || a.tabBarX0 != b.tabBarX0 || a.tabBarX1 != b.tabBarX1 ||
+			a.selShakeX != b.selShakeX ||
 			a.cardH != b.cardH || a.activeH != b.activeH) return false;
 		if (strcmp(a.title, b.title) != 0 || strcmp(a.subTitle, b.subTitle) != 0 ||
-			strcmp(a.counter, b.counter) != 0 || strcmp(a.desc, b.desc) != 0) return false;
+			strcmp(a.counter, b.counter) != 0 || strcmp(a.desc, b.desc) != 0 ||
+			strcmp(a.selCrossLbl, b.selCrossLbl) != 0) return false;
 		for (int i = 0; i < a.tabCount; i++) {
 			if (a.tabs[i].icon != b.tabs[i].icon || a.tabs[i].active != b.tabs[i].active ||
 				a.tabs[i].hasActiveCheats != b.tabs[i].hasActiveCheats) return false;
@@ -623,7 +693,8 @@ namespace {
 			if (x.icon != y.icon || x.keyBtn != y.keyBtn || x.intStyle != y.intStyle || x.intVal != y.intVal ||
 				x.disabled != y.disabled || x.pinned != y.pinned || x.isSection != y.isSection ||
 				x.activeVal != y.activeVal || x.hasChevron != y.hasChevron ||
-				x.isToggle != y.isToggle || x.isInt != y.isInt || x.isSpawn != y.isSpawn)
+				x.isToggle != y.isToggle || x.isInt != y.isInt || x.isSpawn != y.isSpawn ||
+				x.confirming != y.confirming)
 				return false;
 			if (strcmp(x.text, y.text) != 0 || strcmp(x.value, y.value) != 0) return false;
 		}
@@ -634,11 +705,18 @@ namespace {
 namespace Detail {
 	bool DrawPanel(uint64_t buffer, int bufIdx, bool allowBlur, uint64_t nowMs, uint64_t fseq)
 	{
-		if (!g_snap.open) return false;
+		if (!g_snap.open && !g_closing) return false;
+		if (g_snap.cardH == 0 || g_snap.activeH == 0) return false;
 		if (!g_cacheValid || s_cacheRev != g_snap.rev) RebuildFgCache();
 
 		uint32_t openFade255 = 255u;
-		if (g_openStartMs > 0 && nowMs >= g_openStartMs) {
+		if (g_closing) {
+			uint64_t el = (nowMs >= g_closeStartMs) ? (nowMs - g_closeStartMs) : 0u;
+			if (el >= kPanelFadeOutMs) return false;
+			uint32_t rem = (uint32_t)(((kPanelFadeOutMs - el) * 255u) / kPanelFadeOutMs);
+			openFade255 = (rem * rem) / 255u;
+			if (openFade255 == 0u) return false;
+		} else if (g_openStartMs > 0 && nowMs >= g_openStartMs) {
 			uint64_t el = nowMs - g_openStartMs;
 			if (el < kPanelFadeInMs) {
 				uint32_t inv = (uint32_t)(((kPanelFadeInMs - el) * 255u) / kPanelFadeInMs);
@@ -659,12 +737,16 @@ namespace Detail {
 		}
 
 		bool capturedNow = false;
-		if (allowBlur && canRead && g_snap.opacity < 100 && !hasAnyPanel) {
+		if (allowBlur && canRead && g_snap.opacity < 100 && !hasAnyPanel && !g_closing) {
 			capturedNow = CaptureSmoothBg(buffer, nowMs);
 		}
 
-		bool useBlur = g_panelBlur.captured && g_snap.opacity < 100;
 		const uint32_t cardH = g_snap.cardH;
+		if (canRead && !hasAnyPanel) {
+			DrawOuterDropShadow(buffer, kX, kY, kW, cardH, openFade255);
+		}
+
+		bool useBlur = g_panelBlur.captured && g_snap.opacity < 100;
 		const uint32_t cardRows = cardH / 8u;
 		const uint32_t totalRows = g_snap.activeH / 8u;
 		const uint32_t kCornerCols = (kCornerR + 3u) / 4u;
@@ -683,7 +765,6 @@ namespace Detail {
 
 		uint8_t* dst = (uint8_t*)buffer;
 		uint32_t group[32];
-		const uint32_t rimWhite = PackFbRgb(255, 255, 255);
 
 		if (g_fgCache) {
 			const uint32_t* fg = g_fgCache;
@@ -698,30 +779,15 @@ namespace Detail {
 						CompositeBlockGrid(group, fg, bx, by, g_panelBlur.out, kBlurW, useBlur);
 						if (openFade255 == 255u) {
 							if (canRead && isCorner) {
-								BlendCornerBlockBuf(group, (const volatile uint32_t*)blkPtr, bx, by, kW, cardH);
+								BlendCornerBlockBuf(group, (const volatile uint32_t*)blkPtr, bx, by, kW, cardH, 255u, !hasAnyPanel);
 							}
 						} else if (canRead) {
 							const volatile uint32_t* cur = (const volatile uint32_t*)blkPtr;
-							uint32_t x0 = bx * 4u, y0 = by * 8u;
-							for (uint32_t j = 0; j < 8; j++) {
-								uint32_t py = y0 + j;
-								uint32_t cy = (py < kCornerR) ? py : (py >= cardH - kCornerR ? (cardH - 1u - py) : kCornerR);
-								for (uint32_t dx = 0; dx < 4; dx++) {
-									uint32_t px = x0 + dx;
-									uint32_t cx = (px < kCornerR) ? px : (px >= kW - kCornerR ? (kW - 1u - px) : kCornerR);
-									uint32_t idx = j * 4u + dx;
-									uint8_t cov = (cx < kCornerR && cy < kCornerR) ? g_cornerCov[cy * kCornerR + cx] : 255u;
-									if (cov == 0) {
-										group[idx] = cur[idx];
-										continue;
-									}
-									uint32_t card = group[idx];
-									if (cx < kCornerR && cy < kCornerR) {
-										uint8_t rim = g_cornerRim[cy * kCornerR + cx];
-										if (rim) card = BlendFbPx(card, rimWhite, rim);
-									}
-									uint8_t effA = (uint8_t)((cov * openFade255 + 127u) / 255u);
-									group[idx] = BlendFbPx(cur[idx], card, effA);
+							if (isCorner) {
+								BlendCornerBlockBuf(group, cur, bx, by, kW, cardH, openFade255, !hasAnyPanel);
+							} else {
+								for (uint32_t idx = 0; idx < 32u; idx++) {
+									group[idx] = BlendFbPx(cur[idx], group[idx], (uint8_t)openFade255);
 								}
 							}
 						}
@@ -760,18 +826,22 @@ namespace Detail {
 void Publish(bool open)
 {
 	Snapshot& s = g_snap;
+	uint64_t now = NowMs();
 	if (!open) {
 		if (s.open) {
 			s.open = false;
-			g_openStartMs = 0;
-			g_panelBlur.Reset();
-			g_cacheValid = false;
+			g_closing = true;
+			g_closeStartMs = now;
+			g_panelFadeSeq[0] = g_panelFadeSeq[1] = 0;
 		}
+		s_animValid = false;
 		return;
 	}
 	if (!s.open) {
-		g_openStartMs = NowMs();
+		g_closing = false;
+		g_openStartMs = now;
 		g_panelFadeSeq[0] = g_panelFadeSeq[1] = 0;
+		s_animValid = false;
 	}
 
 	Snapshot& nxt = g_nextSnap;
@@ -783,23 +853,65 @@ void Publish(bool open)
 
 	nxt.tabCount = Menu::VisibleTabCount();
 	if (nxt.tabCount > kMaxTabs) nxt.tabCount = kMaxTabs;
-	for (int i = 0; i < nxt.tabCount; i++) Menu::GetVisibleTab(i, &nxt.tabs[i]);
+	int activeTabIdx = 0;
+	for (int i = 0; i < nxt.tabCount; i++) {
+		Menu::GetVisibleTab(i, &nxt.tabs[i]);
+		if (nxt.tabs[i].active) activeTabIdx = i;
+	}
+
+	// Compute target active-tab underline bounds
+	int tgtTabX0 = 0, tgtTabX1 = 0;
+	if (nxt.tabCount > 0) {
+		const int capW = 64;
+		int areaX0 = kPadL + capW + 20;
+		int areaW = (int)kW - areaX0 * 2;
+		int slotW = areaW / nxt.tabCount;
+		int sx0 = areaX0 + activeTabIdx * slotW;
+		tgtTabX0 = sx0 + 20;
+		tgtTabX1 = sx0 + slotW - 20;
+	}
 
 	snprintf(nxt.title, sizeof(nxt.title), "%s", Menu::CurrentTitle());
 	snprintf(nxt.subTitle, sizeof(nxt.subTitle), "%s", Menu::SubTitle());
 
 	int total = Menu::ItemCount();
 	nxt.selected = Menu::Selected();
-	nxt.bodyTop = kHeaderH + kTabBarH + (nxt.letterNav ? kAzBarH : 0) + 24u;
+	// Flush edge-to-edge viewport right under tabBot (or azBot)
+	nxt.bodyTop = kHeaderH + kTabBarH + (nxt.letterNav ? kAzBarH : 0);
+
+	uint64_t dtMs = (s_animLastMs > 0 && now > s_animLastMs) ? (now - s_animLastMs) : 16u;
+	if (dtMs < 4u) dtMs = 4u;
+	if (dtMs > 50u) dtMs = 50u;
+	s_animLastMs = now;
+
+	bool pageChanged = (!s_animValid) || (activeTabIdx != s_animLastTab) ||
+		(nxt.depth != s_animLastDepth) || (nxt.letterNav != s_animLastLetterNav) ||
+		(strcmp(nxt.title, s_animLastTitle) != 0);
 
 	if (total > 0) {
 		if (nxt.selected < 0) nxt.selected = 0;
 		if (nxt.selected >= total) nxt.selected = total - 1;
 
+		// Populate selected item metadata immediately (even during fast scroll glides)
+		const Menu::Item& selIt = Menu::GetItem(nxt.selected);
+		nxt.selDisabled = selIt.disabled;
+		nxt.selIsToggle = selIt.isToggle;
+		nxt.selIsInt = selIt.isInt;
+		nxt.selIsSpawn = selIt.isSpawn;
+		nxt.selHasTriSave = selIt.hasTriSave;
+		nxt.selHasSqClear = selIt.hasSqClear;
+		nxt.selConfirming = selIt.confirming;
+		snprintf(nxt.selCrossLbl, sizeof(nxt.selCrossLbl), "%s", selIt.crossLabel);
+		snprintf(nxt.desc, sizeof(nxt.desc), "%s", selIt.desc);
+		if (selIt.pinKey[0] != 0) {
+			nxt.selPinnable = true;
+			nxt.selPinned = selIt.pinned;
+		}
+
 		int selTotal = 0, selPos = 0;
 		char allLetters[32];
 		int allLetterCount = 0;
-		char curLetter = ToUpperCh(Menu::GetItem(nxt.selected).text[0]);
+		char curLetter = ToUpperCh(selIt.text[0]);
 
 		for (int i = 0; i < total; i++) {
 			const Menu::Item& it = Menu::GetItem(i);
@@ -836,78 +948,126 @@ void Publish(bool open)
 			return Menu::GetItem(idx).isSection ? kSecH : kRowH;
 		};
 
-		uint32_t totalContentH = 0, selBotPx = 0, selHdrTopPx = 0;
+		// Place kContentPadY inside scrollable space so first & last rows keep clean rest breathing room
+		uint32_t totalContentH = kContentPadY;
+		uint32_t selTopPx = kContentPadY, selBotPx = kContentPadY, selHdrTopPx = kContentPadY;
 		for (int i = 0; i < total; i++) {
 			uint32_t h = itemH(i);
 			if (i == nxt.selected) {
+				selTopPx = totalContentH;
 				selBotPx = totalContentH + h;
 				selHdrTopPx = (i > 0 && Menu::GetItem(i - 1).isSection)
 					? (totalContentH - itemH(i - 1)) : totalContentH;
 			}
 			totalContentH += h;
 		}
+		totalContentH += kContentPadY;
 
 		bool pageScrolls = (totalContentH > maxBody);
 		uint32_t maxScroll = pageScrolls ? (totalContentH - maxBody) : 0u;
-		int scrollPx = pageScrolls ? Menu::ScrollFirst() : 0;
-		if (scrollPx < 0) scrollPx = 0;
-		if ((uint32_t)scrollPx > maxScroll) scrollPx = (int)maxScroll;
+		int targetScroll = pageScrolls ? Menu::ScrollFirst() : 0;
+		if (targetScroll < 0) targetScroll = 0;
+		if ((uint32_t)targetScroll > maxScroll) targetScroll = (int)maxScroll;
 
 		if (pageScrolls) {
-			const int kPeekPx = 56;
-			int wantTop = (int)selHdrTopPx;
-			if (wantTop > 0) wantTop = (wantTop > kPeekPx) ? (wantTop - kPeekPx) : 0;
-			int wantBot = (int)selBotPx;
-			if ((uint32_t)wantBot < totalContentH) {
-				wantBot += kPeekPx;
+			if (selHdrTopPx <= kContentPadY) {
+				targetScroll = 0;
+			} else if (selBotPx + kContentPadY >= totalContentH) {
+				targetScroll = (int)maxScroll;
+			} else {
+				const int kSafeMargin = (int)kScrollFadeH;
+				int wantTop = (int)selHdrTopPx - kSafeMargin;
+				if (wantTop < 0) wantTop = 0;
+				int wantBot = (int)selBotPx + kSafeMargin;
 				if ((uint32_t)wantBot > totalContentH) wantBot = (int)totalContentH;
+				if (wantTop < targetScroll) targetScroll = wantTop;
+				if (wantBot > targetScroll + (int)maxBody) targetScroll = wantBot - (int)maxBody;
+				if (targetScroll < 0) targetScroll = 0;
+				if ((uint32_t)targetScroll > maxScroll) targetScroll = (int)maxScroll;
 			}
-			if (wantTop < scrollPx) scrollPx = wantTop;
-			if (wantBot > scrollPx + (int)maxBody) scrollPx = wantBot - (int)maxBody;
-			if (scrollPx < 0) scrollPx = 0;
-			if ((uint32_t)scrollPx > maxScroll) scrollPx = (int)maxScroll;
 		}
-		Menu::SetScrollFirst(scrollPx);
+		Menu::SetScrollFirst(targetScroll);
+
+		// Weighted scroll & focus glide (snaps on page change, glides cleanly on same page)
+		if (pageChanged) {
+			s_animScroll256 = targetScroll << 8;
+			int initBarY = (int)nxt.bodyTop + (int)selTopPx - targetScroll;
+			s_animBarY256 = initBarY << 8;
+			if (!s_animValid) {
+				s_animTabX0_256 = tgtTabX0 << 8;
+				s_animTabX1_256 = tgtTabX1 << 8;
+			} else {
+				s_animTabX0_256 = EaseFixed256(s_animTabX0_256, tgtTabX0, dtMs, 26u);
+				s_animTabX1_256 = EaseFixed256(s_animTabX1_256, tgtTabX1, dtMs, 26u);
+			}
+		} else {
+			int curScrollPx = (s_animScroll256 + 128) >> 8;
+			int scrollDelta = targetScroll - curScrollPx;
+			if (scrollDelta > 450 || scrollDelta < -450) {
+				// Large wrap/A-Z jump: pre-approach smoothly instead of flying across 200 items
+				int pre = targetScroll - ((scrollDelta > 0) ? 200 : -200);
+				if (pre < 0) pre = 0;
+				if ((uint32_t)pre > maxScroll) pre = (int)maxScroll;
+				s_animScroll256 = pre << 8;
+			}
+			s_animScroll256 = EaseFixed256(s_animScroll256, targetScroll, dtMs, 26u);
+			int visScrollNow = (s_animScroll256 + 128) >> 8;
+			int targetBarY = (int)nxt.bodyTop + (int)selTopPx - visScrollNow;
+			int curBarY = (s_animBarY256 + 128) >> 8;
+			if (targetBarY - curBarY > 340 || curBarY - targetBarY > 340) {
+				s_animBarY256 = (targetBarY - ((targetBarY > curBarY) ? 140 : -140)) << 8;
+			}
+			s_animBarY256 = EaseFixed256(s_animBarY256, targetBarY, dtMs, 20u);
+			s_animTabX0_256 = EaseFixed256(s_animTabX0_256, tgtTabX0, dtMs, 26u);
+			s_animTabX1_256 = EaseFixed256(s_animTabX1_256, tgtTabX1, dtMs, 26u);
+		}
+
+		int visScroll = (s_animScroll256 + 128) >> 8;
+		if (visScroll < 0) visScroll = 0;
+		if ((uint32_t)visScroll > maxScroll) visScroll = (int)maxScroll;
 
 		int visCount = 0, firstVis = -1;
 		uint32_t viewH = pageScrolls ? maxBody : totalContentH;
-		uint32_t viewEnd = (uint32_t)scrollPx + viewH;
-		uint32_t accY = 0;
+		uint32_t viewEnd = (uint32_t)visScroll + viewH;
+		uint32_t accY = kContentPadY;
 		for (int i = 0; i < total; i++) {
 			uint32_t h = itemH(i);
 			uint32_t y0 = accY;
 			uint32_t y1 = accY + h;
 			accY = y1;
-			if (y1 <= (uint32_t)scrollPx || y0 >= viewEnd) continue;
+			if (y1 <= (uint32_t)visScroll || y0 >= viewEnd) continue;
 			if (visCount >= kMaxVis) break;
 			if (firstVis < 0) firstVis = i;
 			const Menu::Item& it = Menu::GetItem(i);
 			nxt.items[visCount] = it;
-			nxt.rowY[visCount] = (int16_t)((int)nxt.bodyTop + (int)y0 - scrollPx);
+			nxt.rowY[visCount] = (int16_t)((int)nxt.bodyTop + (int)y0 - visScroll);
 			nxt.rowH[visCount] = (uint16_t)h;
 			nxt.valueW[visCount] = MeasureText(FONT_SMALL, it.value);
 			if (!it.isSection) nxt.visSel++;
-			if (i == nxt.selected) {
-				nxt.selDisabled = it.disabled;
-				nxt.selIsToggle = it.isToggle;
-				nxt.selIsInt = it.isInt;
-				nxt.selIsSpawn = it.isSpawn;
-				snprintf(nxt.desc, sizeof(nxt.desc), "%s", it.desc);
-				if (it.pinKey[0] != 0) {
-					nxt.selPinnable = true;
-					nxt.selPinned = it.pinned;
-				}
-			}
 			visCount++;
 		}
 		nxt.first = (firstVis >= 0) ? firstVis : 0;
 		nxt.count = visCount;
-		nxt.scrollPx = (uint32_t)scrollPx;
+		nxt.scrollPx = (uint32_t)visScroll;
 		nxt.maxScroll = maxScroll;
 		nxt.contentH = totalContentH;
 		nxt.viewH = viewH;
-		nxt.fadeTop = pageScrolls && (scrollPx > 0);
-		nxt.fadeBot = pageScrolls && ((uint32_t)scrollPx < maxScroll);
+
+		// Progressive smoothstep fade strength near both ends of scroll range
+		if (pageScrolls && visScroll > 0) {
+			uint32_t topS = ((uint32_t)visScroll >= kScrollFadeH) ? 255u : (((uint32_t)visScroll * 255u) / kScrollFadeH);
+			nxt.fadeTopStrength = (uint8_t)topS;
+		}
+		if (pageScrolls && (uint32_t)visScroll < maxScroll) {
+			uint32_t rem = maxScroll - (uint32_t)visScroll;
+			uint32_t botS = (rem >= kScrollFadeH) ? 255u : ((rem * 255u) / kScrollFadeH);
+			nxt.fadeBotStrength = (uint8_t)botS;
+		}
+
+		nxt.selBarY = (int16_t)((s_animBarY256 + 128) >> 8);
+		nxt.tabBarX0 = (int16_t)((s_animTabX0_256 + 128) >> 8);
+		nxt.tabBarX1 = (int16_t)((s_animTabX1_256 + 128) >> 8);
+		nxt.selShakeX = Menu::DeniedShakeOffset();
 		nxt.bodyBot = nxt.bodyTop + viewH;
 
 		if (selTotal > 0) {
@@ -915,12 +1075,23 @@ void Publish(bool open)
 			nxt.counterW = MeasureText(FONT_SMALL, nxt.counter);
 		}
 	} else {
-		nxt.bodyBot = nxt.bodyTop + kRowH;
+		nxt.tabBarX0 = (int16_t)tgtTabX0;
+		nxt.tabBarX1 = (int16_t)tgtTabX1;
+		nxt.bodyBot = nxt.bodyTop + kRowH + kContentPadY * 2u;
 	}
 
-	uint32_t rawCardH = nxt.bodyBot + 24u + (nxt.desc[0] ? kDescH : 16u);
+	s_animValid = true;
+	s_animLastTab = activeTabIdx;
+	s_animLastDepth = nxt.depth;
+	s_animLastLetterNav = nxt.letterNav;
+	snprintf(s_animLastTitle, sizeof(s_animLastTitle), "%s", nxt.title);
+
+	uint32_t rawCardH = nxt.bodyBot + (nxt.desc[0] ? kDescH : 16u);
 	rawCardH = (rawCardH + 7u) & ~7u;
 	if (rawCardH > kMaxCardH) rawCardH = kMaxCardH;
+	// Keep bodyBot flush with descTop even after 8px tile alignment rounding
+	uint32_t flushBot = nxt.desc[0] ? (rawCardH - kDescH) : (rawCardH - 16u);
+	if (flushBot > nxt.bodyTop) nxt.bodyBot = flushBot;
 	nxt.cardH = rawCardH;
 	nxt.activeH = rawCardH + kPromptZoneH;
 

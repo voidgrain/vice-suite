@@ -48,7 +48,6 @@ struct State {
 	int soundVol;
 	int explodeType;
 	int selectedCat;
-	int locSlot;
 	int restoredToastCount;
 	uint64_t wantedHoldUntilMs;
 	uint64_t hourHoldUntilMs;
@@ -68,6 +67,8 @@ float FastSqrt(float x);
 bool StrEqCI(const char* a, const char* b);
 void SyncSavedCheats();
 int CountActiveVisuals();
+int CountActiveCheats();
+int DisableAllActiveCheats();
 bool ApplyPatchToggle(bool* flag, bool (*fn)(bool), uint8_t icon);
 bool RenderCheatByKey(const char* key);
 

@@ -91,11 +91,19 @@ enum IntStyle : uint8_t {
 	INT_SLIDER = 2
 };
 
+enum SlotResult : uint8_t {
+	SLOT_NONE     = 0,
+	SLOT_CROSS    = 1,
+	SLOT_TRIANGLE = 2,
+	SLOT_SQUARE   = 3
+};
+
 struct Item {
 	char text[56];
 	char value[28];
 	char desc[92];
 	char pinKey[40];
+	char crossLabel[16];
 	uint8_t icon;
 	uint8_t keyBtn;
 	uint8_t intStyle;
@@ -110,6 +118,9 @@ struct Item {
 	bool isToggle;
 	bool isInt;
 	bool isSpawn;
+	bool hasTriSave;
+	bool hasSqClear;
+	bool confirming;
 };
 
 struct TabInfo {
@@ -130,6 +141,10 @@ void Close(uint32_t releaseMask = 0);
 bool Action(const char* text, bool disabled = false, uint8_t icon = ICON_NONE,
 	const char* pinKey = nullptr, const char* desc = nullptr, bool isSpawn = false,
 	uint8_t keyBtn = BTN_NONE, const char* badge = nullptr);
+bool ConfirmAction(const char* text, const char* confirmText, bool disabled = false,
+	uint8_t icon = ICON_NONE, const char* pinKey = nullptr, const char* desc = nullptr);
+SlotResult SlotAction(const char* text, bool occupied, bool disabled = false,
+	uint8_t icon = ICON_NONE, const char* badge = nullptr, const char* desc = nullptr);
 bool Toggle(const char* text, bool* value, bool disabled = false, uint8_t icon = ICON_NONE,
 	const char* pinKey = nullptr, const char* desc = nullptr, uint8_t keyBtn = BTN_NONE);
 bool Int(const char* text, int* value, int min, int max, int step = 1, bool disabled = false,
@@ -157,5 +172,6 @@ const Item& GetItem(int i);
 int Selected();
 int ScrollFirst();
 void SetScrollFirst(int first);
+int8_t DeniedShakeOffset();
 
 }

@@ -246,12 +246,20 @@ namespace {
 }
 
 namespace Detail {
-	bool DrawToast(uint64_t buffer, int bufIdx, uint64_t nowMs, bool allowBlur)
+	bool DrawToast(uint64_t buffer, int bufIdx, uint64_t nowMs, bool allowBlur, bool stacked)
 	{
 		if (!g_toastCache || nowMs >= g_toast.untilMs) return false;
 		int opacity = PinStore::GetOpacity();
 		if (g_toastCachedRev != g_toast.rev || s_toastCachedOpacity != opacity) {
 			RebuildToastCache(opacity);
+		}
+
+		const uint32_t toastY = stacked ? kToastStackedY : kToastY;
+		const uint32_t* tileOffs = stacked ? g_toastStackedTileOffs : g_toastTileOffs;
+		static bool s_lastStacked = false;
+		if (stacked != s_lastStacked) {
+			s_lastStacked = stacked;
+			g_toastBlur.Reset();
 		}
 
 		uint32_t fade255 = 255u;
@@ -271,14 +279,19 @@ namespace Detail {
 
 		bool canRead = (bufIdx >= 0 && bufIdx < 2 && g_readable[bufIdx]);
 		bool hasPrevToast = canRead && g_toastSentPx[bufIdx] != 0 &&
-			BufferHasToastSentinel(buffer, g_toastSentPx[bufIdx]);
+			g_toastSentY[bufIdx] == toastY &&
+			BufferHasToastSentinel(buffer, g_toastSentPx[bufIdx], toastY);
 		if (hasPrevToast) {
 			if (fade255 < 255u || g_toastSentPx[bufIdx] == s_toastSentinel) return false;
 		}
 
 		bool capturedNow = false;
 		if (allowBlur && canRead && opacity < 100 && !hasPrevToast) {
-			capturedNow = CaptureToastBg(buffer, nowMs);
+			capturedNow = CaptureToastBg(buffer, nowMs, toastY);
+		}
+
+		if (canRead && !hasPrevToast) {
+			DrawOuterDropShadow(buffer, kToastX, toastY, kToastW, kToastH, fade255);
 		}
 
 		bool useBlur = g_toastBlur.captured && opacity < 100;
@@ -290,7 +303,6 @@ namespace Detail {
 
 		uint8_t* dst = (uint8_t*)buffer;
 		uint32_t group[32];
-		const uint32_t rimWhite = PackFbRgb(255, 255, 255);
 		const uint32_t* fg = g_toastCache;
 
 		for (uint32_t by = 0; by < kToastRows; by++) {
@@ -298,32 +310,20 @@ namespace Detail {
 			for (uint32_t bx = 0; bx < kToastCols; bx++, fg += 32) {
 				bool isCorner = yCorner && (bx < kCornerCols || bx >= kToastCols - kCornerCols);
 				if (skipDirtyToastCorners && isCorner) continue;
-				uint8_t* blkPtr = dst + g_toastTileOffs[by * kToastCols + bx];
+				uint8_t* blkPtr = dst + tileOffs[by * kToastCols + bx];
 				CompositeBlockGrid(group, fg, bx, by, g_toastBlur.out, kToastBlurW, useBlur);
 
 				if (fade255 == 255u) {
 					if (canRead && isCorner) {
-						BlendCornerBlockBuf(group, (const volatile uint32_t*)blkPtr, bx, by, kToastW, kToastH);
+						BlendCornerBlockBuf(group, (const volatile uint32_t*)blkPtr, bx, by, kToastW, kToastH, 255u, !hasPrevToast);
 					}
 				} else if (canRead) {
 					const volatile uint32_t* cur = (const volatile uint32_t*)blkPtr;
-					uint32_t x0 = bx * 4u, y0 = by * 8u;
-					for (uint32_t j = 0; j < 8; j++) {
-						uint32_t py = y0 + j;
-						uint32_t cy = (py < kToastR) ? py : (py >= kToastH - kToastR ? (kToastH - 1u - py) : kToastR);
-						for (uint32_t dx = 0; dx < 4; dx++) {
-							uint32_t px = x0 + dx;
-							uint32_t cx = (px < kToastR) ? px : (px >= kToastW - kToastR ? (kToastW - 1u - px) : kToastR);
-							uint32_t idx = j * 4u + dx;
-							uint8_t cov = (cx < kToastR && cy < kToastR) ? g_cornerCov[cy * kCornerR + cx] : 255u;
-							if (cov == 0) { group[idx] = cur[idx]; continue; }
-							uint32_t card = group[idx];
-							if (cx < kToastR && cy < kToastR) {
-								uint8_t rim = g_cornerRim[cy * kCornerR + cx];
-								if (rim) card = BlendFbPx(card, rimWhite, rim);
-							}
-							uint8_t effA = (uint8_t)((cov * fade255 + 127u) / 255u);
-							group[idx] = BlendFbPx(cur[idx], card, effA);
+					if (isCorner) {
+						BlendCornerBlockBuf(group, cur, bx, by, kToastW, kToastH, fade255, !hasPrevToast);
+					} else {
+						for (uint32_t idx = 0; idx < 32u; idx++) {
+							group[idx] = BlendFbPx(cur[idx], group[idx], (uint8_t)fade255);
 						}
 					}
 				}
@@ -342,7 +342,10 @@ namespace Detail {
 			}
 		}
 
-		if (bufIdx >= 0 && bufIdx < 2) g_toastSentPx[bufIdx] = stampSent;
+		if (bufIdx >= 0 && bufIdx < 2) {
+			g_toastSentPx[bufIdx] = stampSent;
+			g_toastSentY[bufIdx] = toastY;
+		}
 		return capturedNow;
 	}
 
@@ -372,6 +375,10 @@ namespace Detail {
 			capturedNow = CaptureSpeedoBg(buffer, nowMs);
 		}
 
+		if (canRead && !hasPrev) {
+			DrawOuterDropShadow(buffer, kSpeedoX, kSpeedoY, kSpeedoW, kSpeedoH, fade255);
+		}
+
 		bool useBlur = g_speedoBlur.captured && opacity < 100;
 		const uint32_t kCornerCols = (kSpeedoR + 3u) / 4u;
 		const uint32_t kCornerRows = (kSpeedoR + 7u) / 8u;
@@ -381,7 +388,6 @@ namespace Detail {
 
 		uint8_t* dst = (uint8_t*)buffer;
 		uint32_t group[32];
-		const uint32_t rimWhite = PackFbRgb(255, 255, 255);
 		const uint32_t* fg = g_speedoCache;
 
 		for (uint32_t by = 0; by < kSpeedoRows; by++) {
@@ -394,27 +400,15 @@ namespace Detail {
 
 				if (fade255 == 255u) {
 					if (canRead && isCorner) {
-						BlendCornerBlockBuf(group, (const volatile uint32_t*)blkPtr, bx, by, kSpeedoW, kSpeedoH);
+						BlendCornerBlockBuf(group, (const volatile uint32_t*)blkPtr, bx, by, kSpeedoW, kSpeedoH, 255u, !hasPrev);
 					}
 				} else if (canRead) {
 					const volatile uint32_t* cur = (const volatile uint32_t*)blkPtr;
-					uint32_t x0 = bx * 4u, y0 = by * 8u;
-					for (uint32_t j = 0; j < 8; j++) {
-						uint32_t py = y0 + j;
-						uint32_t cy = (py < kSpeedoR) ? py : (py >= kSpeedoH - kSpeedoR ? (kSpeedoH - 1u - py) : kSpeedoR);
-						for (uint32_t dx = 0; dx < 4; dx++) {
-							uint32_t px = x0 + dx;
-							uint32_t cx = (px < kSpeedoR) ? px : (px >= kSpeedoW - kSpeedoR ? (kSpeedoW - 1u - px) : kSpeedoR);
-							uint32_t idx = j * 4u + dx;
-							uint8_t cov = (cx < kSpeedoR && cy < kSpeedoR) ? g_cornerCov[cy * kCornerR + cx] : 255u;
-							if (cov == 0) { group[idx] = cur[idx]; continue; }
-							uint32_t card = group[idx];
-							if (cx < kSpeedoR && cy < kSpeedoR) {
-								uint8_t rim = g_cornerRim[cy * kCornerR + cx];
-								if (rim) card = BlendFbPx(card, rimWhite, rim);
-							}
-							uint8_t effA = (uint8_t)((cov * fade255 + 127u) / 255u);
-							group[idx] = BlendFbPx(cur[idx], card, effA);
+					if (isCorner) {
+						BlendCornerBlockBuf(group, cur, bx, by, kSpeedoW, kSpeedoH, fade255, !hasPrev);
+					} else {
+						for (uint32_t idx = 0; idx < 32u; idx++) {
+							group[idx] = BlendFbPx(cur[idx], group[idx], (uint8_t)fade255);
 						}
 					}
 				}

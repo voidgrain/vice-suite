@@ -43,8 +43,13 @@ namespace {
 				uint32_t stillHeld = untilRel & data->buttons;
 				if (stillHeld != untilRel) s_blockUntilRelease.store(stillHeld);
 				data->buttons &= ~untilRel;
+				if (untilRel & SCE_PAD_BUTTON_L2) data->l2 = 0;
+				if (untilRel & SCE_PAD_BUTTON_R2) data->r2 = 0;
 			}
-			data->buttons &= ~s_block.load();
+			uint32_t blk = s_block.load();
+			data->buttons &= ~blk;
+			if (blk & SCE_PAD_BUTTON_L2) data->l2 = 0;
+			if (blk & SCE_PAD_BUTTON_R2) data->r2 = 0;
 			if (s_blockNoClip.load()) {
 				data->lx = 128;
 				data->ly = 128;
@@ -106,7 +111,9 @@ bool Repeat(uint32_t button)
 	if (!(s_held & button)) return false;
 	int bit = __builtin_ctz(button);
 	uint64_t now = NowMs();
-	if (now - s_downAt[bit] > 350 && now - s_lastRepeat[bit] > 80) {
+	uint64_t heldMs = now - s_downAt[bit];
+	uint64_t interval = (heldMs > 900) ? 35u : 75u;
+	if (heldMs > 320 && now - s_lastRepeat[bit] >= interval) {
 		s_lastRepeat[bit] = now;
 		return true;
 	}

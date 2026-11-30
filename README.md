@@ -36,7 +36,7 @@ Spawn any of Leonida's **254 vehicles**, dial police heat from **0 to 6 stars**,
 | **Vehicle** | Instant crash-free Repair, Vehicle god mode, Auto repair, **Horn boost (`L3`)**, Flip upright, Speed boost (adjustable power), Vehicle jump, Instant stop, and Ignition On/Off. |
 | **World & Warp** | Jump straight to Dawn, Noon, Golden Hour, or Midnight, scrub any hour (`00:00–23:00`), cycle weather, freeze time, force **Winter / Spring / Summer / Autumn** or Time-lapse skies, unlock stuck weather, manage **5 saved warp bookmarks** with live distance readout, or warp to your last spawned car / nearest car / forward `5 m` / up `50 m`. |
 | **Chaos** | Vehicle shockwave, Explode `10 m` ahead (21 explosion presets), Explode nearby vehicles, Meteor shower, Black hole vehicles, Spawn player clone. |
-| **Settings** | **Visual clean-up** (No vignette, No depth of field, No lens flare, No motion blur), **Close-game hang fix** (`CE-108255-1`), **Stuck-weather fix** (auto calendar season sync), **Speedometer HUD** (`Off` / `km/h` / `mph`), Boost power, Close on spawn, Replace previous spawn, **Auto-restore active cheats on launch**, Panel opacity (`55–100%`), UI sound volume (`0–100%`). |
+| **Settings** | **Disable all active cheats** (1-tap session reset keeping passive fixes on), **Visual clean-up** (No vignette, No depth of field, No lens flare, No motion blur), **Close-game hang fix** (`CE-108255-1`), **Stuck-weather fix** (auto calendar season sync), **Speedometer HUD** (`Off` / `km/h` / `mph`), Boost power, Close on spawn, Replace previous spawn, **Auto-restore active cheats on launch**, Panel opacity (`55–100%`), UI sound volume (`0–100%`). |
 
 ---
 
@@ -47,11 +47,13 @@ Spawn any of Leonida's **254 vehicles**, dial police heat from **0 to 6 stars**,
 | :--- | :--- |
 | **`R3 + D-Pad Right`** | Open / close Vice Suite |
 | **`L1` / `R1`** | Switch tabs |
-| **`D-Pad Up` / `Down`** | Move cursor *(hold to scroll faster)* |
+| **`L2` / `R2`** | Jump between sections / pages |
+| **`D-Pad Up` / `Down`** | Move cursor *(hold to accelerate scroll)* |
 | **`D-Pad Left` / `Right`** | Adjust sliders, stars (`0–6`), choices, or jump A–Z letters |
-| **`Cross (✕)`** | Select / toggle / spawn vehicle |
+| **`Cross (✕)`** | Select / toggle / spawn vehicle / warp to bookmark |
 | **`Circle (○)`** | Back one level / close menu |
-| **`Square (□)`** | Pin or unpin any cheat or vehicle to the **Pinned** tab |
+| **`Square (□)`** | Pin or unpin cheats & vehicles *(or clear a saved bookmark)* |
+| **`Triangle (△)`** | Save / overwrite bookmark slot in **Saved locations** |
 
 ### In-World Hotkeys *(when toggled on)*
 | Button | Action |
