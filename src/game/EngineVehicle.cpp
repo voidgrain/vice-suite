@@ -2,6 +2,8 @@
 #include "game/Vehicles.h"
 #include "game/VehicleCatalog.h"
 #include "core/Log.h"
+#include "menu/Menu.h"
+#include <stdio.h>
 #include <string.h>
 
 using namespace Offsets;
@@ -41,6 +43,55 @@ namespace {
 	bool s_vehGodApplied = false;
 	uint64_t s_lastVehGodMs = 0, s_lastVehHealthMs = 0, s_lastVehAutoFixMs = 0;
 	uint64_t s_lastCheatHealRepairMs = 0;
+
+	uint32_t s_trackerScanVeh = 0;
+	uint64_t s_lastTrackerScanMs = 0;
+	uint64_t s_trackerRescanAtMs = 0;
+	uint32_t s_autoRemovedVh = 0;
+	uint64_t s_autoRemovedMs = 0;
+	uint32_t s_lastLoggedTrackerVh = 0;
+
+	struct VmaCache {
+		uint64_t start[8];
+		uint64_t end[8];
+		int count;
+		int next;
+
+		bool Check(uint64_t addr, uint64_t len)
+		{
+			if (addr < 0x100000ull || addr + len < addr) return false;
+			for (int i = 0; i < count; i++) {
+				if (addr >= start[i] && addr + len <= end[i]) return true;
+			}
+			SceKernelVirtualQueryInfo info;
+			if (sceKernelVirtualQuery((void*)addr, 0, &info, sizeof(info)) < 0) return false;
+			if (!info.isCommitted || !(info.protection & SCE_KERNEL_PROT_CPU_READ)) return false;
+			uint64_t s = (uint64_t)info.start;
+			uint64_t e = (uint64_t)info.end;
+			if (s > addr || e < addr + len) return false;
+			int idx = (count < 8) ? count++ : (next++ & 7);
+			start[idx] = s;
+			end[idx] = e;
+			return true;
+		}
+	};
+
+	struct TrackerDef { uint32_t hash; uint8_t kind; };
+	const TrackerDef kTrackers[5] = {
+		{ TrackerAdvanced, TRACKER_ADVANCED },
+		{ TrackerAlarm,    TRACKER_ALARM    },
+		{ TrackerMilitary, TRACKER_MILITARY },
+		{ TrackerAircraft, TRACKER_AIRCRAFT },
+		{ TrackerBasic,    TRACKER_BASIC    },
+	};
+
+	uint8_t MatchTrackerHash(uint32_t h)
+	{
+		for (int i = 0; i < 5; i++) {
+			if (kTrackers[i].hash == h) return kTrackers[i].kind;
+		}
+		return TRACKER_NONE;
+	}
 
 	bool LookupModel(uint64_t hash, uint32_t* model)
 	{
@@ -125,6 +176,99 @@ void SafeRepairVehicle(uint8_t* ped, uint8_t* veh, uint64_t now)
 	SafeCheatHealRepair(now);
 	RestoreVehiclePartsHealth(veh);
 	Log("repair veh ok");
+}
+
+uint8_t DetectVehicleTracker(uint8_t* veh, uint32_t* outHash)
+{
+	if (outHash) *outHash = 0;
+	uint64_t t0 = sceKernelGetProcessTime();
+	VmaCache vma = {};
+	if (!veh || !vma.Check((uint64_t)veh, 0xA0)) return TRACKER_NONE;
+	uint32_t vh = HandleOf(veh);
+	if (!vh || ((vh >> 17) & 0x1Fu) != 2u) return TRACKER_NONE;
+	uint8_t* comp = Fn<GetComp_t>(GetVehCustomItemComp)(vh);
+	if (!comp || !vma.Check((uint64_t)comp, 0x318)) return TRACKER_NONE;
+
+	uint32_t count = *(const uint32_t*)(comp + 0x304);
+	uint64_t arrAddr = *(const uint64_t*)(comp + 0x308);
+	if (count == 0 || count > 1024 || !vma.Check(arrAddr, (uint64_t)count * 8u)) {
+		return TRACKER_NONE;
+	}
+
+	uint8_t bestKind = TRACKER_NONE;
+	uint32_t bestHash = 0;
+	uint8_t* const* arr = (uint8_t* const*)arrAddr;
+	for (uint32_t i = 0; i < count; i++) {
+		uint8_t* def = arr[i];
+		if (!def || !vma.Check((uint64_t)def, 0x24)) continue;
+		uint32_t h = *(const uint32_t*)(def + 0x1C);
+		uint8_t kind = MatchTrackerHash(h);
+		if (kind != TRACKER_NONE && (bestKind == TRACKER_NONE || kind > bestKind)) {
+			bestKind = kind;
+			bestHash = h;
+		}
+	}
+
+	if (vh != s_lastLoggedTrackerVh) {
+		s_lastLoggedTrackerVh = vh;
+		uint64_t dtUs = sceKernelGetProcessTime() - t0;
+		Log("tracker scan: veh=%08x comp=%p cnt=%u -> kind=%u (0x%08x) in %llu us",
+			vh, comp, count, (unsigned)bestKind, bestHash, (unsigned long long)dtUs);
+	}
+	if (outHash) *outHash = bestHash;
+	return bestKind;
+}
+
+void RemoveVehicleTracker(uint8_t* ped, uint8_t* veh, bool manualTrigger)
+{
+	if (!SafeVehicleValid(ped, veh)) return;
+	VmaCache vma = {};
+	uint32_t vh = HandleOf(veh);
+	uint8_t* comp = Fn<GetComp_t>(GetVehCustomItemComp)(vh);
+	if (!comp || !vma.Check((uint64_t)comp, 0x318)) return;
+
+	uint32_t count = *(const uint32_t*)(comp + 0x304);
+	uint64_t arrAddr = *(const uint64_t*)(comp + 0x308);
+	uint32_t matchedHashes[5] = {};
+	int matchedCount = 0;
+	uint8_t primaryKind = TRACKER_NONE;
+
+	if (count > 0 && count <= 1024 && vma.Check(arrAddr, (uint64_t)count * 8u)) {
+		uint8_t* const* arr = (uint8_t* const*)arrAddr;
+		for (uint32_t i = 0; i < count; i++) {
+			uint8_t* def = arr[i];
+			if (!def || !vma.Check((uint64_t)def, 0x24)) continue;
+			uint32_t h = *(const uint32_t*)(def + 0x1C);
+			uint8_t kind = MatchTrackerHash(h);
+			if (kind == TRACKER_NONE) continue;
+			if (primaryKind == TRACKER_NONE || kind > primaryKind) primaryKind = kind;
+			bool dup = false;
+			for (int k = 0; k < matchedCount; k++) {
+				if (matchedHashes[k] == h) { dup = true; break; }
+			}
+			if (!dup && matchedCount < 5) matchedHashes[matchedCount++] = h;
+		}
+	}
+
+	if (matchedCount > 0) {
+		for (int i = 0; i < matchedCount; i++) {
+			Fn<RemoveCustomItem_t>(RemoveVehCustomItem)(comp, matchedHashes[i], 0);
+		}
+		g_status.vehTracker = TRACKER_NONE;
+		s_trackerRescanAtMs = NowMs() + 450;
+		Log("tracker removed: veh=%08x kind=%u count=%d", vh, (unsigned)primaryKind, matchedCount);
+		char sub[56];
+		snprintf(sub, sizeof(sub), "%s removed", TrackerKindTitle(primaryKind));
+		PublishActionEvent("Tracker disabled", sub, Menu::ICON_SHIELD);
+	} else if (manualTrigger) {
+		for (int i = 0; i < 5; i++) {
+			Fn<RemoveCustomItem_t>(RemoveVehCustomItem)(comp, kTrackers[i].hash, 0);
+		}
+		g_status.vehTracker = TRACKER_NONE;
+		s_trackerRescanAtMs = NowMs() + 450;
+		Log("tracker sweep: veh=%08x cnt=%u (no match in scan, queued all 5)", vh, count);
+		PublishActionEvent("Vehicle tracker", "Cleared any active tracker", Menu::ICON_SHIELD);
+	}
 }
 
 void FlipVehicleUpright(uint8_t* veh)
@@ -289,27 +433,96 @@ void TickVehicleCheats(uint8_t* ped, uint8_t* veh, uint64_t now)
 		s_godVeh = veh;
 		s_vehGodApplied = false;
 	}
-	if (!SafeVehicleValid(ped, veh)) return;
+	if (!ped || !veh || !g_status.inVeh || !g_inGame.load() || g_spawnSettleActive) {
+		g_status.vehTracker = TRACKER_NONE;
+		g_status.vehHandle = 0;
+		s_trackerScanVeh = 0;
+		s_trackerRescanAtMs = 0;
+		return;
+	}
 
-	if (wantVehGod && (!s_vehGodApplied || now - s_lastVehGodMs >= 1000)) {
+	uint32_t vh = HandleOf(veh);
+	g_status.vehHandle = vh;
+
+	bool needScan = (vh != s_trackerScanVeh) ||
+		(s_trackerRescanAtMs != 0 && now >= s_trackerRescanAtMs) ||
+		(Menu::IsOpen() && now >= s_lastTrackerScanMs && now - s_lastTrackerScanMs >= 2000);
+	bool needAutoRemove = g_autoRemoveTracker.load() && g_status.vehTracker != TRACKER_NONE &&
+		(vh != s_autoRemovedVh || now - s_autoRemovedMs >= 1500);
+	bool needGodApply = wantVehGod && (!s_vehGodApplied || now - s_lastVehGodMs >= 1000);
+	bool needGodClear = !wantVehGod && s_vehGodApplied;
+	bool needHealth   = (wantVehGod || wantAutoFix) && now - s_lastVehHealthMs >= 250;
+	bool needAutoFix  = wantAutoFix && now - s_lastVehAutoFixMs >= 2000;
+
+	if (!needScan && !needAutoRemove && !needGodApply && !needGodClear && !needHealth && !needAutoFix) {
+		return;
+	}
+	if (!SafeVehicleValid(ped, veh)) {
+		g_status.vehTracker = TRACKER_NONE;
+		g_status.vehHandle = 0;
+		s_trackerScanVeh = 0;
+		s_trackerRescanAtMs = 0;
+		return;
+	}
+
+	if (needScan) {
+		s_trackerScanVeh = vh;
+		s_lastTrackerScanMs = now;
+		s_trackerRescanAtMs = 0;
+		g_status.vehTracker = DetectVehicleTracker(veh, nullptr);
+		needAutoRemove = g_autoRemoveTracker.load() && g_status.vehTracker != TRACKER_NONE &&
+			(vh != s_autoRemovedVh || now - s_autoRemovedMs >= 1500);
+	}
+	if (needAutoRemove) {
+		s_autoRemovedVh = vh;
+		s_autoRemovedMs = now;
+		RemoveVehicleTracker(ped, veh, false);
+	}
+
+	if (needGodApply) {
 		Fn<SetFlag_t>(SetEntityFlag)(veh, 0x1E2, 1);
 		s_vehGodApplied = true;
 		s_lastVehGodMs = now;
-	} else if (!wantVehGod && s_vehGodApplied) {
+	} else if (needGodClear) {
 		Fn<SetFlag_t>(SetEntityFlag)(veh, 0x1E2, 0);
 		s_vehGodApplied = false;
 	}
 
-	if ((wantVehGod || wantAutoFix) && now - s_lastVehHealthMs >= 250) {
+	if (needHealth) {
 		s_lastVehHealthMs = now;
 		RestoreVehiclePartsHealth(veh);
 	}
 
-	if (wantAutoFix && now - s_lastVehAutoFixMs >= 2000) {
+	if (needAutoFix) {
 		s_lastVehAutoFixMs = now;
 		SafeCheatHealRepair(now);
 	}
 }
 
 } // namespace Detail
+
+const char* TrackerKindName(uint8_t kind)
+{
+	switch (kind) {
+	case TRACKER_BASIC:    return "Basic";
+	case TRACKER_ADVANCED: return "Advanced";
+	case TRACKER_ALARM:    return "Alarm";
+	case TRACKER_MILITARY: return "Military";
+	case TRACKER_AIRCRAFT: return "Aircraft";
+	default:               return "None";
+	}
+}
+
+const char* TrackerKindTitle(uint8_t kind)
+{
+	switch (kind) {
+	case TRACKER_BASIC:    return "Basic tracker";
+	case TRACKER_ADVANCED: return "Advanced tracker";
+	case TRACKER_ALARM:    return "Alarm tracker";
+	case TRACKER_MILITARY: return "Military tracker";
+	case TRACKER_AIRCRAFT: return "Aircraft tracker";
+	default:               return "Vehicle tracker";
+	}
+}
+
 } // namespace Engine

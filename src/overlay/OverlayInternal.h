@@ -175,7 +175,7 @@ struct ToastState {
 	char subtitle[64];
 	char credit[32];
 	uint8_t icon;
-	bool amberDot, isWelcome, skipFadeIn;
+	bool amberDot, isWelcome, isTrackerPrompt, skipFadeIn;
 	uint32_t rev;
 	uint64_t startMs, untilMs;
 };

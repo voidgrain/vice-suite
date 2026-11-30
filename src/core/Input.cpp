@@ -13,6 +13,7 @@ namespace {
 
 	std::atomic<uint32_t> s_live{0};
 	std::atomic<uint32_t> s_block{0};
+	std::atomic<uint32_t> s_blockPrompt{0};
 	std::atomic<uint32_t> s_blockUntilRelease{0};
 	std::atomic<uint8_t>  s_lx{128}, s_ly{128}, s_rx{128}, s_l2{0}, s_r2{0};
 	std::atomic<bool>     s_blockNoClip{false};
@@ -43,13 +44,8 @@ namespace {
 				uint32_t stillHeld = untilRel & data->buttons;
 				if (stillHeld != untilRel) s_blockUntilRelease.store(stillHeld);
 				data->buttons &= ~untilRel;
-				if (untilRel & SCE_PAD_BUTTON_L2) data->l2 = 0;
-				if (untilRel & SCE_PAD_BUTTON_R2) data->r2 = 0;
 			}
-			uint32_t blk = s_block.load();
-			data->buttons &= ~blk;
-			if (blk & SCE_PAD_BUTTON_L2) data->l2 = 0;
-			if (blk & SCE_PAD_BUTTON_R2) data->r2 = 0;
+			data->buttons &= ~(s_block.load() | s_blockPrompt.load());
 			if (s_blockNoClip.load()) {
 				data->lx = 128;
 				data->ly = 128;
@@ -127,6 +123,7 @@ uint8_t L2()          { return s_l2.load(); }
 uint8_t R2()          { return s_r2.load(); }
 
 void Block(uint32_t mask) { s_block.store(mask); }
+void BlockPrompt(uint32_t mask) { s_blockPrompt.store(mask); }
 void BlockUntilReleased(uint32_t mask) { s_blockUntilRelease.store(s_blockUntilRelease.load() | mask); }
 void BlockNoClip(bool on) { s_blockNoClip.store(on); }
 

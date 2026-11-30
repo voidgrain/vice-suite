@@ -43,6 +43,7 @@ const uint64_t PhysicsLock          = 0x1050;     // (void* physicsSingleton)
 const uint64_t GetVehPartsComp      = 0x28BDB0;   // (u32 vehHandle) -> vehPartsComp*
 const uint64_t GetPhysicsCollider   = 0x497140;   // (u32 entityHandle) -> collider*
 const uint64_t GetPedDamage         = 0x5F3320;   // (u32 pedHandle) -> vital/life comp*
+const uint64_t GetVehCustomItemComp = 0x69CB50;   // (u32 vehHandle) -> customItemComp*
 const uint64_t StreamReadyA         = 0x693730;   // (u16* req) -> bool
 const uint64_t StreamReadyB         = 0x685DF0;   // (u16* req) -> bool
 const uint64_t StreamRelease        = 0x6B9DA0;   // (u16* req)
@@ -59,6 +60,7 @@ const uint64_t SetColliderVelocity  = 0x1E7C8A0;  // (void* sub, __m128 vel)
 const uint64_t SetEntityFlag        = 0x1FD29E0;  // (u8* ent, u32 flag, int value)
 const uint64_t UpdateInventoryStack = 0x26A0E40;  // (invInner*, inv*, u32* evId, stack*, desc*) -> bool
 const uint64_t SetVehicleEngineOn   = 0x27FB7C0;  // (u8* veh, bool on, bool instant, bool disableAuto, float)
+const uint64_t RemoveVehCustomItem  = 0x2D44E80;  // (void* customItemComp, u32 itemHash, int flag)
 const uint64_t SyncEntApply         = 0x3761070;  // (void* syncObj)
 const uint64_t GetCrimMaxFloat      = 0x3A66910;  // (u32 arg, float baseF) -> float
 const uint64_t HealthRestore        = 0x4F0C3B0;  // (u32 handle)
@@ -141,5 +143,11 @@ const uint32_t SeasonWinterHash     = 0x3EAC282Au;
 const uint32_t SeasonSpringHash     = 0x6A4FDBC9u;
 const uint32_t SeasonSummerHash     = 0x91F6D955u;
 const uint32_t SeasonAutumnHash     = 0x6C51F409u;
+const uint32_t SlotTracker          = 0x8C570222u; // joaat("tracker")
+const uint32_t TrackerBasic         = 0x8BC8BE8Du; // joaat("basic_tracker")
+const uint32_t TrackerAdvanced      = 0xBCD8A25Fu; // joaat("advanced_tracker")
+const uint32_t TrackerAlarm         = 0x2147F71Cu; // joaat("advanced_tracker_alarm")
+const uint32_t TrackerMilitary      = 0x6CFDDD3Eu; // joaat("military_tracker")
+const uint32_t TrackerAircraft      = 0x499DEBECu; // joaat("aircraft_tracker")
 
 }

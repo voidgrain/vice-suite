@@ -23,6 +23,7 @@ struct State {
 	bool infAmmo;
 	bool vehGodMode;
 	bool vehAutoFix;
+	bool autoRemoveTracker;
 	bool hornBoost;
 	bool replacePrevVeh;
 	bool closeOnSpawn;

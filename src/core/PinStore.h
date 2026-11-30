@@ -57,7 +57,8 @@ enum CheatBit : uint32_t {
 	CHEAT_NO_DOF           = 1u << 16,
 	CHEAT_NO_LENS_FLARE    = 1u << 17,
 	CHEAT_NO_MOTION_BLUR   = 1u << 18,
-	CHEAT_CLOSE_FIX        = 1u << 19
+	CHEAT_CLOSE_FIX        = 1u << 19,
+	CHEAT_AUTO_NO_TRACKER  = 1u << 20
 };
 
 bool GetSavedLocation(int slot, SavedLocation* out);

@@ -136,7 +136,7 @@ void AddTab(const char* title, const char* subtitle, Page page, uint8_t icon,
 
 void Tick();
 bool IsOpen();
-void Close(uint32_t releaseMask = 0);
+void Close(uint32_t releaseMask = 0, bool resetPosition = false);
 
 bool Action(const char* text, bool disabled = false, uint8_t icon = ICON_NONE,
 	const char* pinKey = nullptr, const char* desc = nullptr, bool isSpawn = false,

@@ -156,7 +156,7 @@ void RequestVehicle(int model)
 	g_st.recents[0] = model;
 
 	if (g_st.closeOnSpawn) {
-		Menu::Close(SCE_PAD_BUTTON_CROSS);
+		Menu::Close(SCE_PAD_BUTTON_CROSS, true);
 	}
 }
 
@@ -175,6 +175,14 @@ bool RenderVehicleCheat(const char* key)
 		if (Menu::Toggle("Auto repair car", &g_st.vehAutoFix, locked, Menu::ICON_GEAR, "vafix",
 			"Continuously repairs dents and engine wear while driving.")) {
 			Engine::SetVehAutoFix(g_st.vehAutoFix);
+			SyncSavedCheats();
+		}
+		return true;
+	}
+	if (strcmp(key, "vnotrk") == 0) {
+		if (Menu::Toggle("Auto-disable trackers", &g_st.autoRemoveTracker, locked, Menu::ICON_SHIELD, "vnotrk",
+			"Automatically strips GPS trackers the moment you enter a stolen vehicle.")) {
+			Engine::SetAutoRemoveTracker(g_st.autoRemoveTracker);
 			SyncSavedCheats();
 		}
 		return true;
@@ -198,6 +206,19 @@ bool RenderVehicleCheat(const char* key)
 			false, Menu::BTN_NONE, needVehBadge)) {
 			Engine::Queue(Op::VehFix);
 			Overlay::ShowToast("Vehicle", "Repaired to pristine", Menu::ICON_WRENCH);
+		}
+		return true;
+	}
+	if (strcmp(key, "vtrk") == 0) {
+		bool hasTrk = engSt.inVeh && engSt.vehTracker != Engine::TRACKER_NONE;
+		const char* trkBadge = needVehBadge ? needVehBadge
+			: (engSt.inVeh ? Engine::TrackerKindName(engSt.vehTracker) : nullptr);
+		const char* trkDesc = !engSt.inVeh ? needVehDesc
+			: (hasTrk ? "Removes the active GPS tracker from your current vehicle."
+			          : "No tracker detected on this vehicle. Press Cross to clear anyway.");
+		if (Menu::Action("Disable vehicle tracker", vehLocked, Menu::ICON_SHIELD, "vtrk",
+			trkDesc, false, Menu::BTN_NONE, trkBadge)) {
+			Engine::Queue(Op::VehRemoveTracker);
 		}
 		return true;
 	}
@@ -287,6 +308,8 @@ void VehicleSpawnerPage()
 void VehicleCheatsPage()
 {
 	RenderCheatByKey("vfix");
+	RenderCheatByKey("vtrk");
+	RenderCheatByKey("vnotrk");
 	RenderCheatByKey("vgod");
 	RenderCheatByKey("vafix");
 	RenderCheatByKey("hboost");

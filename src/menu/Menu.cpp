@@ -14,7 +14,7 @@ namespace {
 	const uint32_t kOpen = SCE_PAD_BUTTON_R3 | SCE_PAD_BUTTON_RIGHT;
 	const uint32_t kUsed = SCE_PAD_BUTTON_UP | SCE_PAD_BUTTON_DOWN | SCE_PAD_BUTTON_LEFT | SCE_PAD_BUTTON_RIGHT |
 		SCE_PAD_BUTTON_CROSS | SCE_PAD_BUTTON_CIRCLE | SCE_PAD_BUTTON_SQUARE | SCE_PAD_BUTTON_TRIANGLE |
-		SCE_PAD_BUTTON_L1 | SCE_PAD_BUTTON_R1 | SCE_PAD_BUTTON_L2 | SCE_PAD_BUTTON_R2 | SCE_PAD_BUTTON_R3;
+		SCE_PAD_BUTTON_L1 | SCE_PAD_BUTTON_R1 | SCE_PAD_BUTTON_R3;
 	const int kMaxTabs = 8, kMaxDepth = 8, kMaxItems = 300;
 
 	struct TabDef {
@@ -38,6 +38,7 @@ namespace {
 	Level s_stack[kMaxDepth];
 	int s_depth = 0;
 	bool s_open = false;
+	bool s_resetOnNextOpen = false;
 
 	Item s_items[kMaxItems];
 	int s_count = 0;
@@ -193,39 +194,6 @@ namespace {
 		return tgt;
 	}
 
-	int StepSectionOrPage(int from, int dir)
-	{
-		if (s_count <= 0) return 0;
-		int secStarts[16];
-		int secCount = 0;
-		for (int i = 0; i < s_count; i++) {
-			if (s_items[i].isSection && i + 1 < s_count && !s_items[i + 1].isSection) {
-				if (secCount < 16) secStarts[secCount++] = i + 1;
-			}
-		}
-		if (secCount >= 2) {
-			if (dir > 0) {
-				for (int s = 0; s < secCount; s++) {
-					if (secStarts[s] > from) return secStarts[s];
-				}
-				return secStarts[0];
-			} else {
-				for (int s = secCount - 1; s >= 0; s--) {
-					if (secStarts[s] < from) return secStarts[s];
-				}
-				return secStarts[secCount - 1];
-			}
-		}
-		int idx = from;
-		for (int step = 0; step < 6; step++) {
-			int nxt = idx + dir;
-			while (nxt >= 0 && nxt < s_count && s_items[nxt].isSection) nxt += dir;
-			if (nxt < 0 || nxt >= s_count) break;
-			idx = nxt;
-		}
-		return idx;
-	}
-
 	void BuildPage()
 	{
 		if (!s_initedTab || !IsTabVisible(s_curTab)) {
@@ -294,12 +262,17 @@ void AddTab(const char* title, const char* subtitle, Page page, uint8_t icon,
 
 bool IsOpen() { return s_open; }
 
-void Close(uint32_t releaseMask)
+void Close(uint32_t releaseMask, bool resetPosition)
 {
 	if (!s_open) return;
-	if (s_curTab >= 0 && s_curTab < s_tabCount) {
-		s_tabs[s_curTab].savedSel = s_stack[0].selected;
-		s_tabs[s_curTab].savedScroll = s_stack[0].scrollFirst;
+	if (resetPosition) {
+		s_resetOnNextOpen = true;
+	} else {
+		s_resetOnNextOpen = false;
+		if (s_curTab >= 0 && s_curTab < s_tabCount) {
+			s_tabs[s_curTab].savedSel = s_stack[0].selected;
+			s_tabs[s_curTab].savedScroll = s_stack[0].scrollFirst;
+		}
 	}
 	s_open = false;
 	ClearConfirm();
@@ -317,8 +290,18 @@ void Tick()
 		if ((held & kOpen) == kOpen && (Input::Pressed() & kOpen)) {
 			s_open = true;
 			Input::Block(kUsed);
-			if (!s_initedTab) ActivateTab(FirstVisibleTab());
-			else if (!IsTabVisible(s_curTab)) ActivateTab(FirstVisibleTab());
+			if (s_resetOnNextOpen) {
+				s_resetOnNextOpen = false;
+				for (int i = 0; i < s_tabCount; i++) {
+					s_tabs[i].savedSel = 0;
+					s_tabs[i].savedScroll = 0;
+				}
+				s_initedTab = false;
+				s_depth = 0;
+				ActivateTab(FirstVisibleTab());
+			} else if (!s_initedTab || !IsTabVisible(s_curTab)) {
+				ActivateTab(FirstVisibleTab());
+			}
 			BuildPageWithoutInput();
 			Sound::Play(Sound::SELECT);
 		}
@@ -371,8 +354,6 @@ void Tick()
 	s_right = Input::Repeat(SCE_PAD_BUTTON_RIGHT) && !(held & SCE_PAD_BUTTON_R3);
 	bool up = Input::Repeat(SCE_PAD_BUTTON_UP);
 	bool down = Input::Repeat(SCE_PAD_BUTTON_DOWN);
-	bool pagePrev = Input::Repeat(SCE_PAD_BUTTON_L2);
-	bool pageNext = Input::Repeat(SCE_PAD_BUTTON_R2);
 	BuildPage();
 	if (!s_open) {
 		Overlay::Publish(false);
@@ -391,8 +372,6 @@ void Tick()
 		bool curIsInt = s_items[curLvl.selected].isInt;
 		if (up)   curLvl.selected = StepSelectable(curLvl.selected, -1);
 		if (down) curLvl.selected = StepSelectable(curLvl.selected, +1);
-		if (pagePrev) curLvl.selected = StepSectionOrPage(curLvl.selected, -1);
-		if (pageNext) curLvl.selected = StepSectionOrPage(curLvl.selected, +1);
 		if (s_letterNav && !curIsInt && (s_left || s_right)) {
 			int nxt = StepLetterGroup(curLvl.selected, s_right ? +1 : -1);
 			if (nxt != curLvl.selected) curLvl.selected = nxt;

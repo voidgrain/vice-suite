@@ -21,6 +21,7 @@ enum class Op {
 	VehFlip,
 	VehEngineOn,
 	VehEngineOff,
+	VehRemoveTracker,
 	TeleportFwd5,
 	TeleportUp50,
 	TeleportNearestVeh,
@@ -60,6 +61,7 @@ void SetMoonGravity(bool on);
 void SetNoClip(bool on);
 void SetVehGodMode(bool on);
 void SetVehAutoFix(bool on);
+void SetAutoRemoveTracker(bool on);
 void SetHornBoost(bool on);
 void SetReplacePrevVeh(bool on);
 void SetBoostSpeed(int speedMs);
@@ -94,15 +96,29 @@ struct ActionEvent {
 };
 bool PollActionEvent(ActionEvent* out);
 
+enum TrackerKind : uint8_t {
+	TRACKER_NONE     = 0,
+	TRACKER_BASIC    = 1,
+	TRACKER_ADVANCED = 2,
+	TRACKER_ALARM    = 3,
+	TRACKER_MILITARY = 4,
+	TRACKER_AIRCRAFT = 5
+};
+
+const char* TrackerKindName(uint8_t kind);
+const char* TrackerKindTitle(uint8_t kind);
+
 struct Status {
 	uint64_t ped;
 	uint64_t veh;
 	uint32_t handle;
+	uint32_t vehHandle;
 	int wanted;
 	int hour, minute;
 	int posX, posY, posZ;
 	float posXf, posYf, posZf;
 	int speedKmh;
+	uint8_t vehTracker;
 	bool inVeh;
 	bool hasLastSpawn;
 };
