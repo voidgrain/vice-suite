@@ -1,5 +1,6 @@
 #include "overlay/OverlayInternal.h"
 #include "game/Engine.h"
+#include "game/Offsets.h"
 #include "core/VideoOut.h"
 #include "core/Runtime.h"
 #include "core/Log.h"
@@ -33,9 +34,9 @@ namespace Detail {
 	bool     g_qgpsClosing = false;
 	uint64_t g_qgpsOpenStartMs = 0;
 	uint64_t g_qgpsCloseStartMs = 0;
-	uint32_t g_qgpsSentPx[2] = {};
-	uint32_t g_qgpsSentBotY[2] = { kQgpsMaxCardH - 8u, kQgpsMaxCardH - 8u };
-	uint64_t g_qgpsFadeSeq[2] = {};
+	uint32_t g_qgpsSentPx[kMaxDispBufs] = {};
+	uint32_t g_qgpsSentBotY[kMaxDispBufs] = {};
+	uint64_t g_qgpsFadeSeq[kMaxDispBufs] = {};
 
 	uint8_t g_cornerCov[kCornerR * kCornerR];
 	uint8_t g_cornerRim[kCornerR * kCornerR];
@@ -48,22 +49,23 @@ namespace Detail {
 	bool     g_speedoCacheValid = false;
 	bool     g_closing = false;
 	uint64_t g_closeStartMs = 0;
-	uint32_t g_sentinelPx[2] = {};
-	uint32_t g_sentBotY[2] = { kMaxCardH - 8u, kMaxCardH - 8u };
-	uint32_t g_toastSentPx[2] = {};
-	uint32_t g_toastSentY[2] = { kToastY, kToastY };
-	uint32_t g_speedoSentPx[2] = {};
-	uint64_t g_toastDrawSeq[2] = {};
-	uint32_t g_toastDrawRev[2] = {};
-	uint64_t g_speedoDrawSeq[2] = {};
+	uint32_t g_sentinelPx[kMaxDispBufs] = {};
+	uint32_t g_sentBotY[kMaxDispBufs] = {};
+	uint32_t g_toastSentPx[kMaxDispBufs] = {};
+	uint32_t g_toastSentY[kMaxDispBufs] = {};
+	uint32_t g_speedoSentPx[kMaxDispBufs] = {};
+	uint64_t g_toastDrawSeq[kMaxDispBufs] = {};
+	uint32_t g_toastDrawRev[kMaxDispBufs] = {};
+	uint64_t g_speedoDrawSeq[kMaxDispBufs] = {};
 	uint32_t g_toastCachedRev = 0;
 	int      g_speedoCachedVal = -1;
 	uint64_t g_openStartMs = 0;
-	uint64_t g_panelFadeSeq[2] = {};
+	uint64_t g_panelFadeSeq[kMaxDispBufs] = {};
 
-	uint64_t g_buffers[2] = {};
-	bool     g_writable[2] = {};
-	bool     g_readable[2] = {};
+	uint64_t g_buffers[kMaxDispBufs] = {};
+	bool     g_writable[kMaxDispBufs] = {};
+	bool     g_readable[kMaxDispBufs] = {};
+	int      g_bufCount = 0;
 	bool     g_hdrMode = false;
 	uint32_t g_hdrAlphaBits = 0xC0000000u;
 }
@@ -71,12 +73,12 @@ namespace Detail {
 using namespace Detail;
 
 namespace {
-	const uint64_t kKnownBuffers[2] = { 0x1055C20000ull, 0x1057C00000ull };
-	const int32_t  kKnownHandle     = 1309671936;
-
 	std::atomic<int32_t> s_handle{-1};
 	uint32_t s_handleProbedLog = 0;
 	int32_t  s_activeHandle = -1;
+	uint32_t s_lastBufGen = 0;
+	uint64_t s_lastBufCheckMs = 0;
+	uint64_t s_lastHandleRetryMs = 0;
 	bool     s_ready = false, s_failed = false, s_dcbSynced = false, s_hwFlipSynced = false;
 	bool     s_hdrProbedOnce = false;
 	uint8_t  s_hdrMismatchStreak = 0;
@@ -102,14 +104,143 @@ namespace {
 	int      s_speedoAlpha = 0;
 	uint64_t s_speedoAlphaMs = 0;
 
-	void QueryProtection(uint64_t addr, bool* outWrite, bool* outRead)
+	bool ReadableGlobal(uint64_t addr, size_t len)
 	{
+		if (addr < 0x100000ull) return false;
 		SceKernelVirtualQueryInfo info;
 		memset(&info, 0, sizeof(info));
-		bool ok = sceKernelVirtualQuery((void*)addr, 0, &info, sizeof(info)) >= 0 && info.isCommitted &&
+		return sceKernelVirtualQuery((void*)addr, 0, &info, sizeof(info)) >= 0 &&
+			(info.isCommitted || info.isDirectMemory || info.isMapped) &&
+			(info.protection & SCE_KERNEL_PROT_CPU_READ) &&
+			(uint64_t)info.start <= addr && (uint64_t)info.end >= addr + len;
+	}
+
+	void QueryProtection(uint64_t addr, bool* outWrite, bool* outRead)
+	{
+		*outWrite = false;
+		*outRead = false;
+		if (addr < 0x100000ull) return;
+		SceKernelVirtualQueryInfo info;
+		memset(&info, 0, sizeof(info));
+		bool ok = sceKernelVirtualQuery((void*)addr, 0, &info, sizeof(info)) >= 0 &&
+			(info.isCommitted || info.isDirectMemory || info.isMapped) &&
 			(uint64_t)info.start <= addr && (uint64_t)info.end >= addr + kBufferBytes;
 		*outWrite = ok && (info.protection & SCE_KERNEL_PROT_CPU_WRITE);
 		*outRead  = ok && (info.protection & SCE_KERNEL_PROT_CPU_READ);
+	}
+
+	void ResetSentinels()
+	{
+		memset(g_sentinelPx, 0, sizeof(g_sentinelPx));
+		memset(g_qgpsSentPx, 0, sizeof(g_qgpsSentPx));
+		memset(g_toastSentPx, 0, sizeof(g_toastSentPx));
+		memset(g_toastDrawSeq, 0, sizeof(g_toastDrawSeq));
+		memset(g_speedoSentPx, 0, sizeof(g_speedoSentPx));
+		memset(g_speedoDrawSeq, 0, sizeof(g_speedoDrawSeq));
+		memset(g_panelFadeSeq, 0, sizeof(g_panelFadeSeq));
+		memset(g_qgpsFadeSeq, 0, sizeof(g_qgpsFadeSeq));
+	}
+
+	// Firmware-independent display buffer discovery: merges live RegisterBuffers2 hook
+	// with GTA VI's live eboot.bin SceVideoOutBuffers[6] global (works across all PS5 FWs).
+	bool DiscoverBuffers(bool* outChanged, const char** outSource)
+	{
+		if (outChanged) *outChanged = false;
+		uint64_t cand[kMaxDispBufs] = {};
+		bool fromHook = false, fromEboot = false;
+
+		int hookCnt = VideoOut::BufferCount();
+		if (hookCnt > kMaxDispBufs) hookCnt = kMaxDispBufs;
+		for (int i = 0; i < hookCnt; i++) {
+			uint64_t a = VideoOut::BufferAddress(i);
+			if (a >= 0x100000ull) {
+				cand[i] = a;
+				fromHook = true;
+			}
+		}
+
+		uint64_t eboot = Runtime::EbootBase();
+		if (eboot && ReadableGlobal(eboot + Offsets::VideoOutBuffers, 6u * sizeof(SceVideoOutBuffers))) {
+			int ebootCnt = 0;
+			if (ReadableGlobal(eboot + Offsets::VideoOutBufCount, 4u)) {
+				int32_t rawCnt = *(const volatile int32_t*)(eboot + Offsets::VideoOutBufCount);
+				if (rawCnt >= 1 && rawCnt <= 6) ebootCnt = rawCnt;
+			}
+			int scanLimit = (ebootCnt > 0) ? ebootCnt : 6;
+			const auto* bufs = (const SceVideoOutBuffers*)(eboot + Offsets::VideoOutBuffers);
+			for (int i = 0; i < scanLimit && i < kMaxDispBufs; i++) {
+				uint64_t a = (uint64_t)*(void* const volatile*)&bufs[i].data;
+				if (a < 0x100000ull) {
+					if (ebootCnt == 0) break;
+					continue;
+				}
+				if (!cand[i]) {
+					cand[i] = a;
+					fromEboot = true;
+				}
+			}
+		}
+
+		int newCount = 0;
+		for (int i = 0; i < kMaxDispBufs; i++) {
+			if (cand[i]) newCount = i + 1;
+		}
+		if (newCount == 0) return false;
+
+		bool diff = (newCount != g_bufCount);
+		for (int i = 0; i < kMaxDispBufs && !diff; i++) {
+			if (cand[i] != g_buffers[i]) diff = true;
+		}
+		if (!diff && s_ready) return true;
+
+		bool w[kMaxDispBufs] = {};
+		bool r[kMaxDispBufs] = {};
+		bool anyW = false;
+		for (int i = 0; i < newCount; i++) {
+			if (cand[i]) {
+				QueryProtection(cand[i], &w[i], &r[i]);
+				anyW |= w[i];
+			}
+		}
+		if (!anyW) return false;
+
+		for (int i = 0; i < kMaxDispBufs; i++) {
+			g_buffers[i]  = (i < newCount) ? cand[i] : 0;
+			g_writable[i] = (i < newCount) ? w[i] : false;
+			g_readable[i] = (i < newCount) ? r[i] : false;
+		}
+		g_bufCount = newCount;
+		if (outChanged) *outChanged = diff;
+		if (outSource) {
+			if (fromHook && fromEboot) *outSource = "hook+eboot";
+			else if (fromHook) *outSource = "hook";
+			else *outSource = "eboot";
+		}
+		return true;
+	}
+
+	bool DiscoverHandle()
+	{
+		if (s_activeHandle >= 0) return true;
+		int32_t h = s_handle.load();
+		if (h >= 0) {
+			s_activeHandle = h;
+			return true;
+		}
+		uint64_t eboot = Runtime::EbootBase();
+		if (eboot && ReadableGlobal(eboot + Offsets::VideoOutHandle, 4u)) {
+			int32_t eh = *(const volatile int32_t*)(eboot + Offsets::VideoOutHandle);
+			if (eh >= 0) {
+				SceVideoOutFlipStatus st;
+				memset(&st, 0, sizeof(st));
+				if (sceVideoOutGetFlipStatus(eh, &st) == 0) {
+					s_activeHandle = eh;
+					s_handle.store(eh);
+					return true;
+				}
+			}
+		}
+		return false;
 	}
 
 	// Auto-detects SDR (RGBA8) vs HDR (A2B10G10R10 BT.2020 PQ)
@@ -120,8 +251,9 @@ namespace {
 		s_lastHdrProbeMs = nowMs;
 
 		uint64_t buf = 0;
-		if (g_readable[0]) buf = g_buffers[0];
-		else if (g_readable[1]) buf = g_buffers[1];
+		for (int i = 0; i < g_bufCount; i++) {
+			if (g_readable[i] && g_buffers[i]) { buf = g_buffers[i]; break; }
+		}
 		if (!buf) return;
 
 		int litCount = 0, sdrVotes = 0, hdrVotes = 0, a3Votes = 0, a0Votes = 0;
@@ -171,12 +303,7 @@ namespace {
 		g_speedoBlur.Reset();
 		g_toastCachedRev = 0;
 		g_speedoCachedVal = -1;
-		g_sentinelPx[0] = g_sentinelPx[1] = 0;
-		g_qgpsSentPx[0] = g_qgpsSentPx[1] = 0;
-		g_toastSentPx[0] = g_toastSentPx[1] = 0;
-		g_toastDrawSeq[0] = g_toastDrawSeq[1] = 0;
-		g_speedoSentPx[0] = g_speedoSentPx[1] = 0;
-		g_speedoDrawSeq[0] = g_speedoDrawSeq[1] = 0;
+		ResetSentinels();
 		Log("overlay: pixel format -> %s (lit=%d hdr=%d sdr=%d alpha=0x%08x)",
 			g_hdrMode ? "HDR A2B10G10R10 PQ" : "SDR RGBA8",
 			litCount, hdrVotes, sdrVotes, (unsigned)g_hdrAlphaBits);
@@ -184,19 +311,20 @@ namespace {
 
 	void Setup()
 	{
-		bool any = false;
-		for (int i = 0; i < 2; i++) {
-			uint64_t a = VideoOut::BufferAddress(i);
-			g_buffers[i] = a ? a : kKnownBuffers[i];
-			QueryProtection(g_buffers[i], &g_writable[i], &g_readable[i]);
-			any |= g_writable[i];
-		}
-		if (!any) {
-			if (NowMs() - s_startMs >= 15000) {
-				Log("overlay: no writable display buffer");
+		bool changed = false;
+		const char* src = "none";
+		if (!DiscoverBuffers(&changed, &src)) {
+			if (NowMs() - s_startMs >= 45000) {
+				Log("overlay: no writable display buffer after 45s (hook=%d eboot=0x%llx)",
+					VideoOut::BufferCount(), (unsigned long long)Runtime::EbootBase());
 				s_failed = true;
 			}
 			return;
+		}
+		for (int i = 0; i < kMaxDispBufs; i++) {
+			g_sentBotY[i] = kMaxCardH - 8u;
+			g_qgpsSentBotY[i] = kQgpsMaxCardH - 8u;
+			g_toastSentY[i] = kToastY;
 		}
 		for (uint32_t by = 0; by < kMaxBlockRows; by++)
 			for (uint32_t bx = 0; bx < kBlockCols; bx++)
@@ -219,13 +347,20 @@ namespace {
 		g_toastCache  = (uint32_t*)Runtime::AllocAnon((size_t)kToastW * kToastH * 4u);
 		g_speedoCache = (uint32_t*)Runtime::AllocAnon((size_t)kSpeedoW * kSpeedoH * 4u);
 
-		SceVideoOutFlipStatus st;
-		memset(&st, 0, sizeof(st));
-		s_activeHandle = s_handle.load();
-		if (s_activeHandle < 0 && sceVideoOutGetFlipStatus(kKnownHandle, &st) == 0) s_activeHandle = kKnownHandle;
-		Log("overlay: buffers %llx %llx (rw=%d/%d), handle %d, cache=%p toast=%p",
+		DiscoverHandle();
+		uint32_t dispW = 0, dispH = 0, dispFmt = 0;
+		uint64_t eboot = Runtime::EbootBase();
+		if (eboot && ReadableGlobal(eboot + Offsets::VideoOutWidth, 20u)) {
+			dispW   = *(const volatile uint32_t*)(eboot + Offsets::VideoOutWidth);
+			dispH   = *(const volatile uint32_t*)(eboot + Offsets::VideoOutHeight);
+			dispFmt = *(const volatile uint8_t*)(eboot + Offsets::VideoOutFmt);
+		}
+		s_lastBufGen = VideoOut::BufferGen();
+		s_lastBufCheckMs = NowMs();
+		Log("overlay: display %ux%u fmt=%u src=%s bufs=%d [%llx %llx] rw=%d/%d handle=0x%x cache=%p toast=%p",
+			(unsigned)dispW, (unsigned)dispH, (unsigned)dispFmt, src, g_bufCount,
 			(unsigned long long)g_buffers[0], (unsigned long long)g_buffers[1],
-			g_readable[0], g_readable[1], s_activeHandle, g_fgCache, g_toastCache);
+			g_readable[0], g_readable[1], (unsigned)s_activeHandle, g_fgCache, g_toastCache);
 		s_ready = true;
 	}
 }
@@ -259,6 +394,21 @@ void Poll()
 	}
 
 	uint64_t now = NowMs();
+	uint32_t curGen = VideoOut::BufferGen();
+	if (curGen != s_lastBufGen || (now - s_lastBufCheckMs >= 2000u)) {
+		s_lastBufGen = curGen;
+		s_lastBufCheckMs = now;
+		bool bufChanged = false;
+		const char* src = "eboot";
+		if (DiscoverBuffers(&bufChanged, &src) && bufChanged) {
+			ResetSentinels();
+			g_panelBlur.Reset();
+			g_toastBlur.Reset();
+			g_speedoBlur.Reset();
+			Log("overlay: display buffers updated src=%s bufs=%d [%llx %llx]",
+				src, g_bufCount, (unsigned long long)g_buffers[0], (unsigned long long)g_buffers[1]);
+		}
+	}
 	ProbeHdrFormat(now);
 	int curOpacity = PinStore::GetOpacity();
 	if (curOpacity >= 100) {
@@ -320,8 +470,8 @@ void Poll()
 			g_panelBlur.Reset();
 			g_cacheValid = false;
 			InvalidateQuickGpsCache();
-			g_sentinelPx[0] = g_sentinelPx[1] = 0;
-			g_qgpsSentPx[0] = g_qgpsSentPx[1] = 0;
+			memset(g_sentinelPx, 0, sizeof(g_sentinelPx));
+			memset(g_qgpsSentPx, 0, sizeof(g_qgpsSentPx));
 			s_lastFlipQgpsRev = 0;
 			s_lastBackQgpsRev = 0;
 			s_lastFlipQgpsCardH = 0;
@@ -346,13 +496,20 @@ void Poll()
 	}
 	s_overlayActive = true;
 
-	if (s_activeHandle < 0) s_activeHandle = s_handle.load();
+	if (s_activeHandle < 0 && (s_lastHandleRetryMs == 0 || now - s_lastHandleRetryMs >= 500u)) {
+		s_lastHandleRetryMs = now;
+		DiscoverHandle();
+	}
 	SceVideoOutFlipStatus st;
 	memset(&st, 0, sizeof(st));
 	if (s_activeHandle >= 0 && sceVideoOutGetFlipStatus(s_activeHandle, &st) == 0) {
 		int cur = st.currentBuffer;
-		if (cur != 0 && cur != 1) return;
-		int back = 1 - cur;
+		if (cur < 0 || cur >= g_bufCount || !g_buffers[cur]) return;
+		int back = (g_bufCount > 1) ? ((cur + 1) % g_bufCount) : cur;
+		if (g_bufCount > 2) {
+			int32_t hint = VideoOut::FlipBuffer();
+			if (hint >= 0 && hint < g_bufCount && hint != cur && g_buffers[hint]) back = hint;
+		}
 		bool newFlip = ((int64_t)st.count != s_lastFlip);
 		uint64_t nowUs = sceKernelGetProcessTime();
 		if (!s_hwFlipSynced) {
@@ -551,18 +708,19 @@ void Poll()
 	uint64_t fseq = VideoOut::FlipSeq();
 
 	int32_t nextBuf = VideoOut::FlipBuffer();
-	int first = (nextBuf == 0 || nextBuf == 1) ? (1 - nextBuf) : 0;
-	if (fseq != 0 && !s_dcbSynced && (nextBuf == 0 || nextBuf == 1)) {
+	int first = (g_bufCount > 0 && nextBuf >= 0 && nextBuf < g_bufCount)
+		? ((nextBuf + g_bufCount - 1) % g_bufCount) : 0;
+	if (fseq != 0 && !s_dcbSynced && nextBuf >= 0 && nextBuf < g_bufCount) {
 		s_dcbSynced = true;
-		Log("overlay: flip-synced via DcbSetFlip (next=%d)", (int)nextBuf);
+		Log("overlay: flip-synced via DcbSetFlip (next=%d bufs=%d)", (int)nextBuf, g_bufCount);
 	}
 
 	bool allowBlur       = (!g_panelBlur.captured)  || (now - s_lastBlurMs >= 66);
 	bool allowToastBlur  = (!g_toastBlur.captured)  || (now - s_lastToastBlurMs >= 66);
 	bool allowSpeedoBlur = (!g_speedoBlur.captured) || (now - s_lastSpeedoBlurMs >= 66);
-	for (int k = 0; k < 2; k++) {
-		int idx = (k == 0) ? first : (1 - first);
-		if (!g_writable[idx]) continue;
+	for (int k = 0; k < g_bufCount; k++) {
+		int idx = (first + k) % g_bufCount;
+		if (!g_writable[idx] || !g_buffers[idx]) continue;
 		bool isFront = (k == 0);
 		if (panelLive) {
 			if (DrawPanel(g_buffers[idx], idx, allowBlur, now, fseq + (uint64_t)k, isFront)) {

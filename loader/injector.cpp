@@ -162,9 +162,7 @@ int InjectIntoGame(int sock, int32_t gamePid, uint64_t ebootBase,
         gamePid, padSlot & ~0x3FFFull, 0x4000, 3
     };
     if (!DbgCmd(sock, CMD_PROC_PROTECT, &gotProt, sizeof(gotProt))) {
-        LogLine("GOT CMD_PROC_PROTECT failed");
-        g_sys.munmap(image, imgSize);
-        return -14;
+        LogLine("GOT CMD_PROC_PROTECT failed (continuing with kernel write)");
     }
 
     uint64_t hookAddr = remoteBase + bootstrapOff;

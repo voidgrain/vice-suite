@@ -87,21 +87,45 @@ bool QueryProcMaps(int sock, int32_t pid, ProcMapsInfo* out) {
     if (!DbgCmd(sock, CMD_PROC_MAPS, &pid, 4)) return false;
     uint32_t mapCount = 0;
     if (!RecvAll(sock, &mapCount, 4)) return false;
+    bool lkExact = false;
+    uint64_t fallbackEbootStart = 0, fallbackEbootEnd = 0;
     for (uint32_t i = 0; i < mapCount; i++) {
         struct { char name[32]; uint64_t start, end, offset; uint16_t prot; } __attribute__((packed)) me;
         if (!RecvAll(sock, &me, sizeof(me))) return false;
         me.name[31] = 0;
-        if (!out->lkBase && (me.prot & 4) &&
-            (z_strcmp(me.name, "libkernel.sprx") == 0 ||
-             z_strcmp(me.name, "libkernel_sys.sprx") == 0 ||
-             z_strcmp(me.name, "libkernel_web.sprx") == 0)) {
-            out->lkBase = me.start;
-            out->lkEnd  = me.end;
+        if ((me.prot & 4) && z_contains(me.name, "libkernel")) {
+            bool isExact = (z_strcmp(me.name, "libkernel.sprx") == 0 ||
+                            z_strcmp(me.name, "libkernel_sys.sprx") == 0 ||
+                            z_strcmp(me.name, "libkernel_web.sprx") == 0);
+            if (!out->lkBase || (isExact && !lkExact)) {
+                out->lkBase = me.start;
+                out->lkEnd  = me.end;
+                lkExact = isExact;
+            } else if (me.start == out->lkEnd && me.end <= out->lkBase + 0x400000ull) {
+                out->lkEnd = me.end;
+            }
         }
-        if (me.start < 0x100000000ull && (z_contains(me.name, "eboot") || z_contains(me.name, "executable"))) {
-            if (!out->ebootStart || me.start < out->ebootStart) out->ebootStart = me.start;
-            if (me.end > out->ebootEnd) out->ebootEnd = me.end;
+        if (z_contains(me.name, "eboot") || z_contains(me.name, "executable")) {
+            if (!out->ebootStart) {
+                if (me.prot & 4) {
+                    out->ebootStart = me.start;
+                    out->ebootEnd   = me.end;
+                } else if (!fallbackEbootStart) {
+                    fallbackEbootStart = me.start;
+                    fallbackEbootEnd   = me.end;
+                }
+            } else if (me.start >= out->ebootStart && me.end <= out->ebootStart + 0x20000000ull) {
+                if (me.end > out->ebootEnd) out->ebootEnd = me.end;
+            }
+        } else if (out->ebootStart && me.name[0] == 0 && me.start == out->ebootEnd &&
+                   (me.prot & 3) == 3 && me.end <= out->ebootStart + 0x10000000ull) {
+            // Contiguous unnamed RW .bss segment on firmwares/backports that strip .bss VMA names
+            out->ebootEnd = me.end;
         }
+    }
+    if (!out->ebootStart && fallbackEbootStart) {
+        out->ebootStart = fallbackEbootStart;
+        out->ebootEnd   = fallbackEbootEnd;
     }
     return true;
 }
@@ -113,7 +137,7 @@ namespace {
         uint8_t b2 = (uint8_t)((sysno >> 16) & 0xFFu);
         uint8_t b3 = (uint8_t)((sysno >> 24) & 0xFFu);
 
-        // Match: mov rax, imm32; mov r10, rcx; syscall  (48 c7 c0 <u32> 49 89 ca 0f 05)
+        // 1. mov rax, imm32; mov r10, rcx; syscall  (48 c7 c0 <u32> 49 89 ca 0f 05)
         for (size_t i = 0; i + 12 <= len; i++) {
             if (buf[i] == 0x48 && buf[i + 1] == 0xC7 && buf[i + 2] == 0xC0 &&
                 buf[i + 3] == b0 && buf[i + 4] == b1 && buf[i + 5] == b2 && buf[i + 6] == b3 &&
@@ -122,11 +146,29 @@ namespace {
                 return (uint64_t)i;
             }
         }
-        // Fallback: mov eax, imm32; mov r10, rcx; syscall  (b8 <u32> 49 89 ca 0f 05)
+        // 2. mov eax, imm32; mov r10, rcx; syscall  (b8 <u32> 49 89 ca 0f 05)
         for (size_t i = 0; i + 10 <= len; i++) {
             if (buf[i] == 0xB8 &&
                 buf[i + 1] == b0 && buf[i + 2] == b1 && buf[i + 3] == b2 && buf[i + 4] == b3 &&
                 buf[i + 5] == 0x49 && buf[i + 6] == 0x89 && buf[i + 7] == 0xCA &&
+                buf[i + 8] == 0x0F && buf[i + 9] == 0x05) {
+                return (uint64_t)i;
+            }
+        }
+        // 3. mov r10, rcx; mov rax, imm32; syscall  (49 89 ca 48 c7 c0 <u32> 0f 05)
+        for (size_t i = 0; i + 12 <= len; i++) {
+            if (buf[i] == 0x49 && buf[i + 1] == 0x89 && buf[i + 2] == 0xCA &&
+                buf[i + 3] == 0x48 && buf[i + 4] == 0xC7 && buf[i + 5] == 0xC0 &&
+                buf[i + 6] == b0 && buf[i + 7] == b1 && buf[i + 8] == b2 && buf[i + 9] == b3 &&
+                buf[i + 10] == 0x0F && buf[i + 11] == 0x05) {
+                return (uint64_t)i;
+            }
+        }
+        // 4. mov r10, rcx; mov eax, imm32; syscall  (49 89 ca b8 <u32> 0f 05)
+        for (size_t i = 0; i + 10 <= len; i++) {
+            if (buf[i] == 0x49 && buf[i + 1] == 0x89 && buf[i + 2] == 0xCA &&
+                buf[i + 3] == 0xB8 &&
+                buf[i + 4] == b0 && buf[i + 5] == b1 && buf[i + 6] == b2 && buf[i + 7] == b3 &&
                 buf[i + 8] == 0x0F && buf[i + 9] == 0x05) {
                 return (uint64_t)i;
             }
@@ -141,7 +183,7 @@ bool ResolveLibkernelSyscalls(int sock, int32_t pid, uint64_t lkBase, uint64_t l
     if (!lkBase || lkEnd <= lkBase) return false;
 
     uint64_t span = lkEnd - lkBase;
-    if (span > 0x100000ull) span = 0x100000ull; // cap at 1 MiB
+    if (span > 0x400000ull) span = 0x400000ull; // cap at 4 MiB
     size_t bufSize = (size_t)((span + 0x3FFFull) & ~0x3FFFull);
 
     uint8_t* buf = (uint8_t*)g_sys.mmap(nullptr, bufSize, 3 /*RW*/, 0x1002 /*PRIVATE|ANON*/, -1, 0);

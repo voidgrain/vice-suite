@@ -405,7 +405,7 @@ namespace Detail {
 		}
 		if (fade255 == 0) return false;
 
-		bool canRead = (bufIdx >= 0 && bufIdx < 2 && g_readable[bufIdx]);
+		bool canRead = (bufIdx >= 0 && bufIdx < kMaxDispBufs && g_readable[bufIdx]);
 		int matches = (canRead && g_toastSentPx[bufIdx] != 0 && g_toastSentY[bufIdx] == toastY)
 			? CountToastSentinels(buffer, g_toastSentPx[bufIdx], toastY) : 0;
 		if (!isFrontBuf && matches >= 2 && matches < 4) return false;
@@ -429,7 +429,7 @@ namespace Detail {
 
 		const uint32_t stampSent = (fade255 == 255u) ? s_toastSentinel : s_toastFadeSentinel;
 		const bool skipDirtyToastCorners = allIntact && fade255 == 255u &&
-			bufIdx >= 0 && bufIdx < 2 && g_toastSentPx[bufIdx] != s_toastFadeSentinel;
+			bufIdx >= 0 && bufIdx < kMaxDispBufs && g_toastSentPx[bufIdx] != s_toastFadeSentinel;
 
 		uint8_t* dst = (uint8_t*)buffer;
 		BlitHudInterior(dst, g_toastCache, tileOffs, kToastCols, kToastRows, kToastR, canRead, fade255);
@@ -446,7 +446,7 @@ namespace Detail {
 			DrawOuterDropShadow(buffer, kToastX, toastY, kToastW, kToastH, fade255);
 		}
 
-		if (bufIdx >= 0 && bufIdx < 2) {
+		if (bufIdx >= 0 && bufIdx < kMaxDispBufs) {
 			g_toastSentPx[bufIdx] = stampSent;
 			g_toastSentY[bufIdx] = toastY;
 		}
@@ -462,7 +462,7 @@ namespace Detail {
 		if (barPx < 0) barPx = 0;
 		if (barPx > 192) barPx = 192;
 
-		bool canRead = (bufIdx >= 0 && bufIdx < 2 && g_readable[bufIdx]);
+		bool canRead = (bufIdx >= 0 && bufIdx < kMaxDispBufs && g_readable[bufIdx]);
 		int matches = (canRead && g_speedoSentPx[bufIdx] != 0)
 			? CountSpeedoSentinels(buffer, g_speedoSentPx[bufIdx]) : 0;
 		if (!isFrontBuf && matches >= 2 && matches < 4) return false;
@@ -486,7 +486,7 @@ namespace Detail {
 
 		const uint32_t stampSent = (fade255 == 255u) ? s_speedoSentinel : s_speedoFadeSentinel;
 		const bool skipDirtySpeedoCorners = allIntact && fade255 == 255u &&
-			bufIdx >= 0 && bufIdx < 2 && g_speedoSentPx[bufIdx] != s_speedoFadeSentinel;
+			bufIdx >= 0 && bufIdx < kMaxDispBufs && g_speedoSentPx[bufIdx] != s_speedoFadeSentinel;
 
 		uint8_t* dst = (uint8_t*)buffer;
 		BlitHudInterior(dst, g_speedoCache, g_speedoTileOffs, kSpeedoCols, kSpeedoRows, kSpeedoR, canRead, fade255);
@@ -503,7 +503,7 @@ namespace Detail {
 			DrawOuterDropShadow(buffer, kSpeedoX, kSpeedoY, kSpeedoW, kSpeedoH, fade255);
 		}
 
-		if (bufIdx >= 0 && bufIdx < 2) g_speedoSentPx[bufIdx] = stampSent;
+		if (bufIdx >= 0 && bufIdx < kMaxDispBufs) g_speedoSentPx[bufIdx] = stampSent;
 		return capturedNow;
 	}
 }

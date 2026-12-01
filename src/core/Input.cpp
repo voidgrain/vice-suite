@@ -1,11 +1,14 @@
 #include "Input.h"
 #include "core/GotHook.h"
+#include "core/Runtime.h"
 #include "game/Offsets.h"
 #include "game/Engine.h"
 #include "core/Log.h"
 #include <kernel.h>
 #include <pad.h>
 #include <atomic>
+
+extern "C" int pad_bootstrap(int32_t handle, void* data);
 
 namespace {
 	typedef int (*PadReadState_t)(int32_t, ScePadData*);
@@ -84,8 +87,15 @@ namespace Input {
 
 bool Install(uint64_t base, uint64_t end)
 {
-	return HookImport("scePadReadState", Offsets::GOT_scePadReadState, (void*)PadReadStateHook, base, end,
-		(void* volatile*)&s_readState);
+	if (!HookImport("scePadReadState", Offsets::GOT_scePadReadState, (void*)PadReadStateHook, base, end,
+		(void* volatile*)&s_readState)) {
+		return false;
+	}
+	// If padGotSlot stayed read-only during bootstrap, unwrap pad_bootstrap directly to origPadReadState.
+	if ((uint64_t)s_readState == (uint64_t)&pad_bootstrap && g_hostApi.origPadReadState) {
+		s_readState = (PadReadState_t)g_hostApi.origPadReadState;
+	}
+	return true;
 }
 
 void Poll()

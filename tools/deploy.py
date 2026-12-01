@@ -166,18 +166,28 @@ def main():
             None,
         )
         if lk_seg is None:
-            raise RuntimeError("libkernel.sprx executable segment not found in eboot.bin maps")
+            lk_seg = next(
+                ((start, end) for nm, start, end, off, prot in maps if "libkernel" in nm and (prot & 4)),
+                None,
+            )
+        if lk_seg is None:
+            raise RuntimeError("libkernel executable segment not found in eboot.bin maps")
         lk_base, lk_end = lk_seg
-        lk_span = min(lk_end - lk_base, 0x100000)
+        lk_span = min(lk_end - lk_base, 0x400000)
         lk_text = dbg.proc_read(pid, lk_base, lk_span)
 
         def find_syscall_stub(sysno):
-            p1 = b"\x48\xc7\xc0" + struct.pack("<I", sysno) + b"\x49\x89\xca\x0f\x05"
-            idx = lk_text.find(p1)
-            if idx >= 0:
-                return idx
-            p2 = b"\xb8" + struct.pack("<I", sysno) + b"\x49\x89\xca\x0f\x05"
-            return lk_text.find(p2)
+            imm = struct.pack("<I", sysno)
+            for pat in (
+                b"\x48\xc7\xc0" + imm + b"\x49\x89\xca\x0f\x05",
+                b"\xb8" + imm + b"\x49\x89\xca\x0f\x05",
+                b"\x49\x89\xca\x48\xc7\xc0" + imm + b"\x0f\x05",
+                b"\x49\x89\xca\xb8" + imm + b"\x0f\x05",
+            ):
+                idx = lk_text.find(pat)
+                if idx >= 0:
+                    return idx
+            return -1
 
         dlsym_off = find_syscall_stub(SYS_DYNLIB_DLSYM)
         modlist_off = find_syscall_stub(SYS_DYNLIB_GET_LIST)
@@ -193,8 +203,25 @@ def main():
             f"get_list={f'+{modlist_off:#x}' if modlist_off >= 0 else 'none'})"
         )
 
-        pad_slot = GAME_EBOOT_BASE + GAME_GOT_SCEPADREADSTATE
+        eboot_seg = next(
+            (
+                (start, end)
+                for nm, start, end, off, prot in maps
+                if ("eboot" in nm or "executable" in nm) and (prot & 4)
+            ),
+            None,
+        )
+        eboot_base = eboot_seg[0] if eboot_seg else GAME_EBOOT_BASE
+        eboot_end = eboot_base + 0xE7C8000
+        for nm, start, end, off, prot in maps:
+            if ("eboot" in nm or "executable" in nm) and eboot_base <= start < eboot_base + 0x20000000:
+                if end > eboot_end:
+                    eboot_end = end
+
+        pad_slot = eboot_base + GAME_GOT_SCEPADREADSTATE
         (orig_pad,) = struct.unpack("<Q", dbg.proc_read(pid, pad_slot, 8))
+        if orig_pad < 0x100000 or (eboot_base <= orig_pad < eboot_end):
+            raise RuntimeError(f"GOT_scePadReadState ({orig_pad:#x}) is not yet resolved externally")
         print(f"Original GOT_scePadReadState ({pad_slot:#x}) = {orig_pad:#x}")
 
         remote_base = dbg.proc_alloc(pid, len(image))
@@ -213,13 +240,16 @@ def main():
             pad_slot,
             lk_base,
             pid,
-            GAME_EBOOT_BASE,
+            eboot_base,
             lk_base + mmap_off,
             lk_base + clock_off,
         )
 
         dbg.proc_write(pid, remote_base, bytes(image))
-        dbg.proc_protect(pid, pad_slot & ~0x3FFF, 0x4000, 3)
+        try:
+            dbg.proc_protect(pid, pad_slot & ~0x3FFF, 0x4000, 3)
+        except RuntimeError as e:
+            print(f"Warning: GOT proc_protect failed ({e}); continuing with kernel write")
         dbg.proc_write(pid, pad_slot, struct.pack("<Q", remote_base + boot_off))
         print(f"Installed pad_bootstrap @ {remote_base + boot_off:#x}")
     finally:

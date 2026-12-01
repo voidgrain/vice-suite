@@ -82,7 +82,7 @@ Spawn any of Leonida's **254 vehicles**, route straight to any mission, shop, sa
 ## Quick Install
 
 ### Requirements
-- **Console:** Jailbroken PlayStation 5 *(firmware-agnostic — tested on **FW 13.40**)*
+- **Console:** Jailbroken PlayStation 5 / PS5 Pro *(firmware-agnostic across FW 4.xx–13.60+ — live-verified on **FW 13.40**)*
 - **Game:** *Grand Theft Auto VI* — **`PPSA38500`**, version **`01.002.001`**
 - **Homebrew:** **etaHEN** + **`ps5debug-NG`** running on port `744`
 - **Network:** Offline / signed out of PSN
@@ -106,7 +106,7 @@ Spawn any of Leonida's **254 vehicles**, route straight to any mission, shop, sa
 ### Engineering Highlights
 - **Native 4K Frosted-Glass Renderer (SDR & HDR10):** Draws directly into the game's tiled 3840×2160 `A2B10G10R10` (HDR10 PQ / BT.2020) and `BGRA8` (SDR) display buffers via `libSceVideoOut` / `sceAgcDcbSetFlip` hooks, using pre-baked 4K CoreText typography and custom CoreGraphics vector icons.
 - **Temporally-Stabilized Smooth Blur:** 4-layer backdrop pipeline combining 9-tap trimmed-mean outlier rejection, HDR highlight soft-knee compression, dual-pass separable 5-tap Gaussian blur, and slew-capped EMA temporal smoothing so the glass never flashes over fast-moving scenes.
-- **Firmware-Agnostic Runtime Resolution:** Scans `libkernel.sprx` at injection time for the immutable FreeBSD/PS5 syscall stubs (`SYS_dynlib_dlsym` / `SYS_dynlib_get_list`) and resolves all kernel, pthread, audio, NP, and memory APIs dynamically — zero hardcoded firmware offsets.
+- **Firmware-Agnostic Runtime & Display Discovery:** Scans `libkernel` for immutable FreeBSD/PS5 syscall stubs, resolves imports from `eboot.bin`'s live GOT with lazy re-binding and RELRO fallbacks, and reads swapchain display buffers and `SceVideoOut` handles directly from GTA VI's live memory — zero hardcoded firmware addresses.
 - **Synthesized UI Audio:** Generates low-latency navigation ticks, confirmation chimes, toggles, and error cues natively over `libSceAudioOut`.
 - **XOM-Safe `.text` Patch Mailbox:** Executes verified runtime instruction patches through `ViceSuiteAutoLoader.elf` and `ps5debug-NG` without faulting on execute-only code pages.
 - **Persistent User Storage:** Saves preferences, pins, favorites, warp bookmarks, and active cheat masks to `/data/ViceSuite/prefs.bin`, with diagnostic logs in `/data/ViceSuite/vice_suite.log` and `/data/ViceSuite/autoloader.log`.

@@ -44,6 +44,9 @@ extern "C" PatchMailbox g_patchMailbox;
 namespace Runtime {
     bool Init();
     void LogSummary();
+    void SetEbootRange(uint64_t base, uint64_t end);
+    uint64_t EbootBase();
+    uint64_t EbootEnd();
     void* AllocAnon(size_t len);
     bool PatchRemoteMem(uint64_t addr, const void* data, size_t len);
     void SetWaitPump(void (*pumpFn)());

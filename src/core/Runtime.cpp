@@ -19,12 +19,28 @@ void __stack_chk_fail(void) { for (;;) {} }
 namespace {
     int32_t s_modules[256];
     size_t s_moduleCount = 0;
+    uint64_t s_ebootBase = 0;
+    uint64_t s_ebootEnd = 0;
+
+    inline bool IsExternalImport(uint64_t v, uint64_t eboot, uint64_t ebootEnd) {
+        if (v < 0x100000ull) return false;
+        if (eboot && v >= eboot && v < ebootEnd) return false;
+        return true;
+    }
+
+    inline void* ReadGotImport(uint64_t rva) {
+        if (!s_ebootBase) return nullptr;
+        uint64_t end = s_ebootEnd ? s_ebootEnd : (s_ebootBase + Offsets::ImageSize);
+        if (s_ebootBase + rva + 8u > end) return nullptr;
+        uint64_t v = *(const volatile uint64_t*)(s_ebootBase + rva);
+        return IsExternalImport(v, s_ebootBase, end) ? (void*)v : nullptr;
+    }
 
     void* Resolve(const char* name) {
         if (!g_hostApi.sceKernelDlsym) return nullptr;
         void* addr = nullptr;
-        const int32_t fixed[3] = { 0x2001, 0x1, 0x2 };
-        for (int k = 0; k < 3; k++) {
+        const int32_t fixed[4] = { 0x2001, 0x1, 0x2000, 0x2 };
+        for (int k = 0; k < 4; k++) {
             if (g_hostApi.sceKernelDlsym(fixed[k], name, &addr) == 0 && addr) {
                 return addr;
             }
@@ -174,14 +190,12 @@ bool Runtime::Init() {
     if (!eboot && g_hostApi.padGotSlot > Offsets::GOT_scePadReadState) {
         eboot = g_hostApi.padGotSlot - Offsets::GOT_scePadReadState;
     }
+    s_ebootBase = eboot;
+    s_ebootEnd = eboot ? (eboot + Offsets::ImageSize) : 0;
 
     // 1. Firmware-agnostic imports straight from eboot.bin's resolved GOT
     if (eboot) {
-        auto gotFn = [eboot](uint64_t rva) -> void* {
-            uint64_t v = *(const volatile uint64_t*)(eboot + rva);
-            return (v >= 0x100000000ull) ? (void*)v : nullptr;
-        };
-        #define GOT(fn, rva) p_##fn = (decltype(p_##fn))gotFn(rva)
+        #define GOT(fn, rva) p_##fn = (decltype(p_##fn))ReadGotImport(rva)
         GOT(sceKernelOpen,              Offsets::GOT_sceKernelOpen);
         GOT(sceKernelRead,              Offsets::GOT_sceKernelRead);
         GOT(sceKernelWrite,             Offsets::GOT_sceKernelWrite);
@@ -259,6 +273,14 @@ bool Runtime::Init() {
     return p_sceKernelVirtualQuery && p_scePthreadCreate &&
            p_sceKernelUsleep && (p_sceKernelGetProcessTime || p_sceKernelClockGettime);
 }
+
+void Runtime::SetEbootRange(uint64_t base, uint64_t end) {
+    if (base) s_ebootBase = base;
+    if (end > base) s_ebootEnd = end;
+}
+
+uint64_t Runtime::EbootBase() { return s_ebootBase; }
+uint64_t Runtime::EbootEnd()  { return s_ebootEnd; }
 
 void Runtime::LogSummary() {
     int gotOk = 0;
@@ -381,44 +403,61 @@ void* Runtime::AllocAnon(size_t len) {
         return addr;
     }
     if (p_mmap) {
+        auto validMap = [](void* p) -> bool {
+            uintptr_t a = (uintptr_t)p;
+            return a >= 0x10000ull && a < 0xFFFFFFFFFFFF0000ull;
+        };
         void* p = p_mmap((void*)0x200000000ull, aligned, 3, 0x3000, -1, 0);
-        if (p && p != (void*)-1) return p;
+        if (validMap(p)) return p;
         p = p_mmap(nullptr, aligned, 3, 0x1002, -1, 0);
-        if (p && p != (void*)-1) return p;
+        if (validMap(p)) return p;
+        p = p_mmap(nullptr, aligned, 3, 0x3000, -1, 0);
+        if (validMap(p)) return p;
     }
     return nullptr;
 }
 
 extern "C" {
 
+#define LAZY_GOT(fn, rva) do { if (!p_##fn) p_##fn = (decltype(p_##fn))ReadGotImport(rva); } while (0)
+
 int sceKernelVirtualQuery(const void* addr, int flags, SceKernelVirtualQueryInfo* info, size_t infoSize) {
+    LAZY_GOT(sceKernelVirtualQuery, Offsets::GOT_sceKernelVirtualQuery);
     return p_sceKernelVirtualQuery ? p_sceKernelVirtualQuery(addr, flags, info, infoSize) : -1;
 }
 int sceKernelMprotect(const void* addr, size_t len, int prot) {
+    LAZY_GOT(sceKernelMprotect, Offsets::GOT_sceKernelMprotect);
     return p_sceKernelMprotect ? p_sceKernelMprotect(addr, len, prot) : -1;
 }
 int sceKernelOpen(const char* path, int flags, int mode) {
+    LAZY_GOT(sceKernelOpen, Offsets::GOT_sceKernelOpen);
     return p_sceKernelOpen ? p_sceKernelOpen(path, flags, mode) : -1;
 }
 int64_t sceKernelRead(int fd, void* buf, size_t nbytes) {
+    LAZY_GOT(sceKernelRead, Offsets::GOT_sceKernelRead);
     return p_sceKernelRead ? p_sceKernelRead(fd, buf, nbytes) : -1;
 }
 int64_t sceKernelWrite(int fd, const void* buf, size_t nbytes) {
+    LAZY_GOT(sceKernelWrite, Offsets::GOT_sceKernelWrite);
     return p_sceKernelWrite ? p_sceKernelWrite(fd, buf, nbytes) : -1;
 }
 int sceKernelClose(int fd) {
+    LAZY_GOT(sceKernelClose, Offsets::GOT_sceKernelClose);
     return p_sceKernelClose ? p_sceKernelClose(fd) : -1;
 }
 int sceKernelMkdir(const char* path, int mode) {
+    LAZY_GOT(sceKernelMkdir, Offsets::GOT_sceKernelMkdir);
     return p_sceKernelMkdir ? p_sceKernelMkdir(path, mode) : -1;
 }
 int sceKernelSleep(unsigned int seconds) {
     if (p_sceKernelSleep) return p_sceKernelSleep(seconds);
+    LAZY_GOT(sceKernelUsleep, Offsets::GOT_sceKernelUsleep);
     if (!p_sceKernelUsleep) return -1;
     while (seconds--) p_sceKernelUsleep(1000000u);
     return 0;
 }
 int sceKernelUsleep(unsigned int microseconds) {
+    LAZY_GOT(sceKernelUsleep, Offsets::GOT_sceKernelUsleep);
     return p_sceKernelUsleep ? p_sceKernelUsleep(microseconds) : -1;
 }
 uint64_t sceKernelGetProcessTime(void) {
@@ -436,32 +475,41 @@ int sceKernelClockGettime(int clockId, SceKernelTimespec* tp) {
     return p_sceKernelClockGettime ? p_sceKernelClockGettime(clockId, tp) : -1;
 }
 int scePthreadAttrInit(ScePthreadAttr* attr) {
+    LAZY_GOT(scePthreadAttrInit, Offsets::GOT_scePthreadAttrInit);
     return p_scePthreadAttrInit ? p_scePthreadAttrInit(attr) : -1;
 }
 int scePthreadAttrSetstacksize(ScePthreadAttr* attr, size_t stacksize) {
+    LAZY_GOT(scePthreadAttrSetstacksize, Offsets::GOT_scePthreadAttrSetstacksize);
     return p_scePthreadAttrSetstacksize ? p_scePthreadAttrSetstacksize(attr, stacksize) : -1;
 }
 int scePthreadAttrDestroy(ScePthreadAttr* attr) {
+    LAZY_GOT(scePthreadAttrDestroy, Offsets::GOT_scePthreadAttrDestroy);
     return p_scePthreadAttrDestroy ? p_scePthreadAttrDestroy(attr) : -1;
 }
 int scePthreadCreate(ScePthread* thread, const ScePthreadAttr* attr, void* (*entry)(void*), void* arg, const char* name) {
+    LAZY_GOT(scePthreadCreate, Offsets::GOT_scePthreadCreate);
     return p_scePthreadCreate ? p_scePthreadCreate(thread, attr, entry, arg, name) : -1;
 }
 int scePthreadDetach(ScePthread thread) {
     return p_scePthreadDetach ? p_scePthreadDetach(thread) : 0;
 }
 int scePthreadMutexInit(ScePthreadMutex* mutex, const ScePthreadMutexattr* attr, const char* name) {
+    LAZY_GOT(scePthreadMutexInit, Offsets::GOT_scePthreadMutexInit);
     return p_scePthreadMutexInit ? p_scePthreadMutexInit(mutex, attr, name) : -1;
 }
 int scePthreadMutexLock(ScePthreadMutex* mutex) {
+    LAZY_GOT(scePthreadMutexLock, Offsets::GOT_scePthreadMutexLock);
     return p_scePthreadMutexLock ? p_scePthreadMutexLock(mutex) : -1;
 }
 int scePthreadMutexUnlock(ScePthreadMutex* mutex) {
+    LAZY_GOT(scePthreadMutexUnlock, Offsets::GOT_scePthreadMutexUnlock);
     return p_scePthreadMutexUnlock ? p_scePthreadMutexUnlock(mutex) : -1;
 }
 int32_t sceVideoOutGetFlipStatus(int32_t handle, SceVideoOutFlipStatus* status) {
+    LAZY_GOT(sceVideoOutGetFlipStatus, Offsets::GOT_sceVideoOutGetFlipStatus);
     return p_sceVideoOutGetFlipStatus ? p_sceVideoOutGetFlipStatus(handle, status) : -1;
 }
+#undef LAZY_GOT
 int sceUserServiceGetInitialUser(SceUserServiceUserId* userId) {
     return p_sceUserServiceGetInitialUser ? p_sceUserServiceGetInitialUser(userId) : -1;
 }
