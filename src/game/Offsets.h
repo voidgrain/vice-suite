@@ -102,6 +102,11 @@ const uint64_t EntityPools          = 0xE799500;
 const uint64_t VehiclePoolPtr       = 0xE799518;  // EntityPools[3]
 const uint64_t PhysicsLockSingleton = 0xE6B6F10;
 
+// Quick GPS native minimap & waypoint hooks (0 = awaiting live PPSA38500 01.002.001 discovery)
+const uint64_t MiniMapBlips         = 0;          // CMiniMap live blip list
+const uint64_t SetNewWaypoint       = 0;          // void(float x, float y)
+const uint64_t ClearWaypoint        = 0;          // void()
+
 // verified .text patch & cave RVAs (01.002.001)
 const uint64_t PatchVignette1       = 0xA722AF;
 const uint64_t PatchVignette2       = 0xA724CD;

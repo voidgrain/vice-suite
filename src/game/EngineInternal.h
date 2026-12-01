@@ -143,6 +143,7 @@ void TickChaos(uint8_t* ped, uint8_t* veh, uint64_t now);
 
 // Vehicle streaming spawner, repair, physics & cheats (EngineVehicle.cpp)
 bool SafeVehicleValid(uint8_t* ped, uint8_t* veh);
+bool IsVehicleDamaged(uint8_t* veh);
 void SafeCheatHealRepair(uint64_t now);
 void RestoreVehiclePartsHealth(uint8_t* veh);
 void SafeRepairVehicle(uint8_t* ped, uint8_t* veh, uint64_t now);
@@ -160,6 +161,11 @@ void ApplyManualSeason(int choice, bool immediateTrigger);
 void UnlockWeatherPinNow();
 void RequestAutoSeasonSync();
 void TickWeather(uint64_t now);
+
+// Quick GPS navigation & blip scanner (EngineNav.cpp)
+void ApplyQueuedWaypoint(uint8_t* ped, uint8_t* veh);
+void ApplyClearWaypoint();
+void TickNav(uint8_t* ped, uint8_t* veh, uint64_t now);
 
 } // namespace Detail
 } // namespace Engine

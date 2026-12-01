@@ -74,5 +74,7 @@ int GetWeatherSeason(); // 0=Auto, 1=Winter, 2=Spring, 3=Summer, 4=Autumn
 void SetWeatherSeason(int season);
 bool GetCloseOnSpawn();
 void SetCloseOnSpawn(bool on);
+bool GetQuickGpsCap();
+void SetQuickGpsCap(bool on);
 
 }

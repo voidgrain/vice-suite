@@ -146,6 +146,26 @@ void SafeCheatHealRepair(uint64_t now)
 	Fn<Void_t>(CheatHealRepair)();
 }
 
+bool IsVehicleDamaged(uint8_t* veh)
+{
+	if (!veh || !Readable((uint64_t)veh, 0xA0)) return false;
+	uint32_t vh = HandleOf(veh);
+	if (!vh || ((vh >> 17) & 0x1Fu) != 2u) return false;
+	uint8_t* comp = Fn<GetComp_t>(GetVehPartsComp)(vh);
+	if (!comp || !Readable((uint64_t)comp, 0xD0)) return false;
+	uint32_t count = *(const uint32_t*)(comp + 0xC4);
+	uint8_t* arr = *(uint8_t**)(comp + 0xC8);
+	if (!arr || count == 0 || count > 256) return false;
+	if (!Readable((uint64_t)arr, (uint64_t)count * 20u)) return false;
+	for (uint32_t i = 0; i < count; i++) {
+		const uint8_t* p = arr + (uint64_t)i * 20u;
+		float maxHp = *(const float*)(p + 0x00);
+		float curHp = *(const float*)(p + 0x04);
+		if (maxHp >= 50.0f && curHp < maxHp * 0.72f) return true;
+	}
+	return false;
+}
+
 void RestoreVehiclePartsHealth(uint8_t* veh)
 {
 	if (!veh || !Readable((uint64_t)veh, 0xA0)) return;

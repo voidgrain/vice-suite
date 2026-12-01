@@ -49,7 +49,7 @@ namespace Detail {
 	bool g_spawnSettleActive = false;
 	SavedSpot g_savedSpot = {};
 	PendingTp g_pendingTp = {};
-	Status g_status = { 0, 0, 0, 0, -1, -1, -1, 0, 0, 0, 0.0f, 0.0f, 0.0f, 0, 0, false, false };
+	Status g_status = { 0, 0, 0, 0, -1, -1, -1, 0, 0, 0, 0.0f, 0.0f, 0.0f, 0.0f, 0, 0, false, false, false };
 }
 
 using namespace Detail;
@@ -312,6 +312,12 @@ namespace {
 		case Op::UnlockWeatherPin:
 			UnlockWeatherPinNow();
 			break;
+		case Op::SetWaypoint:
+			ApplyQueuedWaypoint(ped, veh);
+			break;
+		case Op::ClearWaypoint:
+			ApplyClearWaypoint();
+			break;
 		}
 		Log("op %d ok", (int)a.op);
 	}
@@ -545,6 +551,7 @@ void GameTick()
 	TickMovementAndFall(ped, veh, now);
 	TickChaos(ped, veh, now);
 	TickWeather(now);
+	TickNav(ped, veh, now);
 	StepWanted(ped, now);
 
 	StepSpawn(ped, veh, now);

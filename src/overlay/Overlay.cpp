@@ -20,12 +20,22 @@ namespace Detail {
 	BlurState<kSpeedoBlurW * kSpeedoBlurH> g_speedoBlur = {};
 
 	uint32_t g_tileOffs[kMaxBlockCount];
+	uint32_t g_qgpsTileOffs[kQgpsBlocks];
+	uint32_t g_capTileOffs[kCapBlocks];
 	uint32_t g_toastTileOffs[kToastBlocks];
 	uint32_t g_toastStackedTileOffs[kToastBlocks];
 	uint32_t g_speedoTileOffs[kSpeedoBlocks];
 	uint32_t* g_fgCache = nullptr;
 	uint32_t* g_toastCache = nullptr;
 	uint32_t* g_speedoCache = nullptr;
+
+	QuickGps::View g_qgps = {};
+	bool     g_qgpsCacheValid = false;
+	bool     g_qgpsClosing = false;
+	uint64_t g_qgpsOpenStartMs = 0;
+	uint64_t g_qgpsCloseStartMs = 0;
+	uint32_t g_qgpsSentPx[2] = {};
+	uint64_t g_qgpsFadeSeq[2] = {};
 
 	uint8_t g_cornerCov[kCornerR * kCornerR];
 	uint8_t g_cornerRim[kCornerR * kCornerR];
@@ -79,10 +89,11 @@ namespace {
 	uint64_t s_lastVblankUs = 0;
 	uint64_t s_flipPeriodUs = 33333u;
 	bool     s_overlayActive = false;
-	uint32_t s_lastFlipPanelRev = 0, s_lastFlipCardH = 0, s_lastFlipToastRev = 0;
+	uint32_t s_lastFlipPanelRev = 0, s_lastFlipCardH = 0, s_lastFlipToastRev = 0, s_lastFlipQgpsRev = 0;
 	uint64_t s_preDrawnFlip = 0;
-	bool     s_prePanel = false, s_preToast = false, s_preSpeedo = false;
-	uint32_t s_lastBackPanelRev = 0, s_lastBackCardH = 0, s_lastBackToastRev = 0;
+	bool     s_prePanel = false, s_preQgps = false, s_preToast = false, s_preSpeedo = false;
+	uint32_t s_lastBackPanelRev = 0, s_lastBackCardH = 0, s_lastBackToastRev = 0, s_lastBackQgpsRev = 0;
+	int      s_fgOwner = 0; // 0=none, 1=panel, 2=qgps, 3=cap
 	uint32_t s_panelDiagCount = 0, s_panelDiagPreHits = 0;
 	uint32_t s_panelDiagGcQMask = 0, s_panelDiagPendMask = 0;
 	uint32_t s_panelDiagRebCnt = 0;
@@ -152,6 +163,7 @@ namespace {
 		g_hdrAlphaBits = wantAlpha;
 		RefreshHdrLut1D();
 		g_cacheValid = false;
+		InvalidateQuickGpsCache();
 		g_toastCacheValid = false;
 		g_speedoCacheValid = false;
 		g_panelBlur.Reset();
@@ -160,6 +172,7 @@ namespace {
 		g_toastCachedRev = 0;
 		g_speedoCachedVal = -1;
 		g_sentinelPx[0] = g_sentinelPx[1] = 0;
+		g_qgpsSentPx[0] = g_qgpsSentPx[1] = 0;
 		g_toastSentPx[0] = g_toastSentPx[1] = 0;
 		g_toastDrawSeq[0] = g_toastDrawSeq[1] = 0;
 		g_speedoSentPx[0] = g_speedoSentPx[1] = 0;
@@ -188,6 +201,12 @@ namespace {
 		for (uint32_t by = 0; by < kMaxBlockRows; by++)
 			for (uint32_t bx = 0; bx < kBlockCols; bx++)
 				g_tileOffs[by * kBlockCols + bx] = (uint32_t)TiledOffset(kX + bx * 4u, kY + by * 8u);
+		for (uint32_t by = 0; by < kQgpsRows; by++)
+			for (uint32_t bx = 0; bx < kQgpsCols; bx++)
+				g_qgpsTileOffs[by * kQgpsCols + bx] = (uint32_t)TiledOffset(kQgpsX + bx * 4u, kQgpsY + by * 8u);
+		for (uint32_t by = 0; by < kCapRows; by++)
+			for (uint32_t bx = 0; bx < kCapCols; bx++)
+				g_capTileOffs[by * kCapCols + bx] = (uint32_t)TiledOffset(kCapX + bx * 4u, kCapY + by * 8u);
 		for (uint32_t by = 0; by < kToastRows; by++) {
 			for (uint32_t bx = 0; bx < kToastCols; bx++) {
 				g_toastTileOffs[by * kToastCols + bx] = (uint32_t)TiledOffset(kToastX + bx * 4u, kToastY + by * 8u);
@@ -246,7 +265,7 @@ void Poll()
 	ProbeHdrFormat(now);
 	int curOpacity = PinStore::GetOpacity();
 	if (curOpacity >= 100) {
-		if (g_panelBlur.captured) { g_panelBlur.Reset(); g_cacheValid = false; }
+		if (g_panelBlur.captured) { g_panelBlur.Reset(); g_cacheValid = false; g_qgpsCacheValid = false; }
 		if (g_toastBlur.captured) { g_toastBlur.Reset(); g_toastCacheValid = false; }
 		if (g_speedoBlur.captured) { g_speedoBlur.Reset(); g_speedoCacheValid = false; }
 	}
@@ -289,15 +308,41 @@ void Poll()
 		g_openStartMs = 0;
 		g_cacheValid = false;
 	}
+	if (g_qgpsClosing && (now >= g_qgpsCloseStartMs + kPanelFadeOutMs)) {
+		g_qgpsClosing = false;
+		g_qgpsOpenStartMs = 0;
+		InvalidateQuickGpsCache();
+	}
+
 	bool panelLive = g_snap.open || g_closing;
-	if (panelLive) {
+	bool qgpsLive  = !panelLive && (g_qgps.open || g_qgpsClosing);
+	bool capLive   = !panelLive && !qgpsLive && g_qgps.showCap;
+	bool qgpsAny   = qgpsLive || capLive;
+	int wantOwner  = panelLive ? 1 : (qgpsLive ? 2 : (capLive ? 3 : 0));
+
+	if (wantOwner != s_fgOwner) {
+		if (wantOwner != 0) {
+			g_panelBlur.Reset();
+			g_cacheValid = false;
+			InvalidateQuickGpsCache();
+			g_sentinelPx[0] = g_sentinelPx[1] = 0;
+			g_qgpsSentPx[0] = g_qgpsSentPx[1] = 0;
+			s_lastFlipQgpsRev = 0;
+			s_lastBackQgpsRev = 0;
+			s_preQgps = false;
+			s_prePanel = false;
+		}
+		s_fgOwner = wantOwner;
+	}
+
+	if (wantOwner != 0) {
 		s_panelHiddenSinceMs = 0;
 	} else if (g_panelBlur.captured) {
 		if (!s_panelHiddenSinceMs) s_panelHiddenSinceMs = now;
 		else if (now - s_panelHiddenSinceMs >= 250u) g_panelBlur.Reset();
 	}
 
-	if (!panelLive && !toastLive && !speedoLive) {
+	if (!panelLive && !qgpsAny && !toastLive && !speedoLive) {
 		s_overlayActive = false;
 		PreparePanelCache();
 		return;
@@ -325,6 +370,7 @@ void Poll()
 
 		// Record whether the newly-flipped front buffer `cur` was ALREADY pre-composited before VBlank
 		bool curPanelPre  = (s_preDrawnFlip == st.count && s_prePanel);
+		bool curQgpsPre   = (s_preDrawnFlip == st.count && s_preQgps);
 		bool curToastPre  = (s_preDrawnFlip == st.count && s_preToast);
 		bool curSpeedoPre = (s_preDrawnFlip == st.count && s_preSpeedo);
 		if (newFlip) {
@@ -344,6 +390,7 @@ void Poll()
 				s_lastFlipPanelRev = s_lastBackPanelRev;
 				s_lastFlipCardH = s_lastBackCardH;
 			}
+			if (curQgpsPre) s_lastFlipQgpsRev = s_lastBackQgpsRev;
 			if (curToastPre) s_lastFlipToastRev = s_lastBackToastRev;
 
 			if (panelLive && s_panelDiagCount < 90u) {
@@ -379,13 +426,15 @@ void Poll()
 			if (s_preDrawnFlip != nextFlipCount) {
 				s_preDrawnFlip = nextFlipCount;
 				s_prePanel = false;
+				s_preQgps = false;
 				s_preToast = false;
 				s_preSpeedo = false;
 			}
 			bool wantBackPanel  = panelLive  && (!s_prePanel  || g_snap.rev != s_lastBackPanelRev);
+			bool wantBackQgps   = qgpsAny    && (!s_preQgps   || QuickGpsCacheRev() != s_lastBackQgpsRev);
 			bool wantBackToast  = toastLive  && (!s_preToast  || g_toast.rev != s_lastBackToastRev);
 			bool wantBackSpeedo = speedoLive && (!s_preSpeedo);
-			if (wantBackPanel || wantBackToast || wantBackSpeedo) {
+			if (wantBackPanel || wantBackQgps || wantBackToast || wantBackSpeedo) {
 				bool allowBlur       = (!g_panelBlur.captured)  || (now - s_lastBlurMs >= 100);
 				bool allowToastBlur  = (!g_toastBlur.captured)  || (now - s_lastToastBlurMs >= 100);
 				bool allowSpeedoBlur = (!g_speedoBlur.captured) || (now - s_lastSpeedoBlurMs >= 100);
@@ -396,6 +445,12 @@ void Poll()
 					s_prePanel = true;
 					s_lastBackPanelRev = PanelCacheRev();
 					s_lastBackCardH = PanelCacheCardH();
+				} else if (wantBackQgps) {
+					if (DrawQuickGps(g_buffers[back], back, capLive, !s_preQgps && allowBlur, now, nextFlipCount, false)) {
+						s_lastBlurMs = now;
+					}
+					s_preQgps = true;
+					s_lastBackQgpsRev = QuickGpsCacheRev();
 				}
 				if (wantBackToast) {
 					if (DrawToast(g_buffers[back], back, now, !s_preToast && allowToastBlur, speedoLive, false)) {
@@ -416,18 +471,21 @@ void Poll()
 			}
 		}
 
-		// Phase 2: Immediately right after VBlank (within ~0.25 ms, beating HDMI y=416 at 3.75 ms!) when GPU
+		// Phase 2: Immediately right after VBlank (within ~0.25 ms, beating HDMI scanout!) when GPU
 		// finished right at VBlank so Phase 1 had no window; plus tear-free same-height input updates between refreshes.
 		bool flipsStalled = (s_lastFlipMs > 0 && now > s_lastFlipMs + 80u);
 		bool safeMidWindow = (sinceVbUs >= 12500u && sinceVbUs + 6000u < s_flipPeriodUs);
 		uint32_t builtRev = PanelCacheRev();
 		uint32_t builtCardH = PanelCacheCardH();
+		uint32_t builtQgpsRev = QuickGpsCacheRev();
 		bool sameHeightInput = safeMidWindow && (builtRev != 0u) && (builtRev != s_lastFlipPanelRev) &&
 			(builtCardH == s_lastFlipCardH) && !backReady;
+		bool qgpsMidUpdate = safeMidWindow && (builtQgpsRev != 0u) && (builtQgpsRev != s_lastFlipQgpsRev) && !backReady;
 		bool wantCurPanel  = panelLive  && g_writable[cur] && ((newFlip && !curPanelPre) || sameHeightInput || (flipsStalled && builtRev != s_lastFlipPanelRev));
+		bool wantCurQgps   = qgpsAny    && g_writable[cur] && ((newFlip && !curQgpsPre)  || qgpsMidUpdate   || (flipsStalled && builtQgpsRev != s_lastFlipQgpsRev));
 		bool wantCurToast  = toastLive  && g_writable[cur] && ((newFlip && !curToastPre) || (flipsStalled && g_toast.rev != s_lastFlipToastRev));
 		bool wantCurSpeedo = speedoLive && g_writable[cur] && (newFlip && !curSpeedoPre);
-		if (wantCurPanel || wantCurToast || wantCurSpeedo) {
+		if (wantCurPanel || wantCurQgps || wantCurToast || wantCurSpeedo) {
 			bool allowBlur       = newFlip && ((!g_panelBlur.captured)  || (now - s_lastBlurMs >= 100));
 			bool allowToastBlur  = newFlip && ((!g_toastBlur.captured)  || (now - s_lastToastBlurMs >= 100));
 			bool allowSpeedoBlur = newFlip && ((!g_speedoBlur.captured) || (now - s_lastSpeedoBlurMs >= 100));
@@ -437,6 +495,11 @@ void Poll()
 				}
 				s_lastFlipPanelRev = PanelCacheRev();
 				s_lastFlipCardH = PanelCacheCardH();
+			} else if (wantCurQgps) {
+				if (DrawQuickGps(g_buffers[cur], cur, capLive, allowBlur || !g_panelBlur.captured, now, st.count, true)) {
+					s_lastBlurMs = now;
+				}
+				s_lastFlipQgpsRev = QuickGpsCacheRev();
 			}
 			if (wantCurToast) {
 				if (DrawToast(g_buffers[cur], cur, now, allowToastBlur || !g_toastBlur.captured, speedoLive, true)) {
@@ -455,7 +518,7 @@ void Poll()
 		}
 
 		// Phase 3: Rebuild pre-packed caches ONLY when safely far from the next VBlank (>= 7 ms headroom)!
-		// Guarantees RebuildFgCache() can NEVER stall a VBlank blit during tab switches, scrolls, or blur updates.
+		// Guarantees cache rebuilds can NEVER stall a VBlank blit during tab switches, scrolls, or blur updates.
 		uint64_t afterUs = sceKernelGetProcessTime();
 		uint64_t elNow = (afterUs >= s_lastVblankUs) ? (afterUs - s_lastVblankUs) : 0u;
 		bool safeToBuild = flipsStalled || (elNow + 7000u < s_flipPeriodUs);
@@ -466,6 +529,8 @@ void Poll()
 					s_panelDiagStats.rebuildUs += ru;
 					s_panelDiagRebCnt++;
 				}
+			} else if (qgpsAny) {
+				PrepareQuickGpsCache(capLive);
 			}
 			if (toastLive) PrepareToastCache();
 			if (speedoLive) PrepareSpeedoCache(dispSpd, rawKmh, speedoMode);
@@ -475,6 +540,7 @@ void Poll()
 
 	// Fallback path (if GetFlipStatus is unavailable): warm caches & poll front/back via multi-point sentinels
 	if (panelLive) PreparePanelCache();
+	else if (qgpsAny) PrepareQuickGpsCache(capLive);
 	if (toastLive) PrepareToastCache();
 	if (speedoLive) PrepareSpeedoCache(dispSpd, rawKmh, speedoMode);
 
@@ -496,6 +562,11 @@ void Poll()
 		bool isFront = (k == 0);
 		if (panelLive) {
 			if (DrawPanel(g_buffers[idx], idx, allowBlur, now, fseq + (uint64_t)k, isFront)) {
+				s_lastBlurMs = now;
+				allowBlur = false;
+			}
+		} else if (qgpsAny) {
+			if (DrawQuickGps(g_buffers[idx], idx, capLive, allowBlur, now, fseq + (uint64_t)k, isFront)) {
 				s_lastBlurMs = now;
 				allowBlur = false;
 			}

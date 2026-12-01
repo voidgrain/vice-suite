@@ -74,7 +74,15 @@ enum Icon : uint8_t {
 	ICON_SHOCKWAVE = 64,
 	ICON_SEASON    = 65,
 	ICON_EYE       = 66,
-	ICON_SAVE      = 67
+	ICON_SAVE      = 67,
+	ICON_HOME      = 68,
+	ICON_BAG       = 69,
+	ICON_SHIRT     = 70,
+	ICON_GAS       = 71,
+	ICON_SCISSORS  = 72,
+	ICON_HOSPITAL  = 73,
+	ICON_MUSIC     = 74,
+	ICON_FLAG      = 75
 };
 
 enum ButtonHint : uint8_t {

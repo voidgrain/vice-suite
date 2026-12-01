@@ -9,6 +9,7 @@
 #include "overlay/Overlay.h"
 #include "game/Engine.h"
 #include "menu/Menu.h"
+#include "menu/QuickGps.h"
 #include "menu/Features.h"
 #include "version_gen.h"
 
@@ -77,6 +78,7 @@ namespace {
 				if (now - lastTick >= 16) {
 					lastTick = now;
 					Menu::Tick();
+					QuickGps::Tick();
 					if (!welcomeShown) {
 						if (Engine::InGame()) {
 							if (!inGameSinceMs) inGameSinceMs = now;

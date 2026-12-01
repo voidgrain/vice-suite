@@ -306,6 +306,10 @@ void SettingsPage()
 		"Minimal frosted bottom-right speed pill while driving.")) {
 		PinStore::SetSpeedoMode(g_st.speedoMode);
 	}
+	if (Menu::Toggle("Quick GPS route bar", &g_st.quickGpsCap, false, Menu::ICON_COMPASS, nullptr,
+		"Shows a slim minimap cap with live distance, ETA & arrow (open: R3 + Left).")) {
+		PinStore::SetQuickGpsCap(g_st.quickGpsCap);
+	}
 	if (Menu::Int("Boost power", &g_st.boostSpeed, 15, 75, 10, Off(), Menu::ICON_GAUGE, "%d m/s", nullptr,
 		Menu::INT_SLIDER, "Forward impulse for Speed boost and Horn boost.")) {
 		Engine::SetBoostSpeed(g_st.boostSpeed);
