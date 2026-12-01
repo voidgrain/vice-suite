@@ -16,13 +16,25 @@ Spawn any of Leonida's **254 vehicles**, route straight to any mission, shop, sa
 
 ## Showcase
 
-| Player Panel | Vehicle Spawner (11 Classes · 254 Rides) |
+| Quick GPS (`R3 + D-Pad Left`) | Native Turn-by-Turn GPS Routing |
 | :---: | :---: |
-| ![Vice Suite Player Panel](docs/images/panel-player.jpg) | ![Vice Suite Vehicle Spawner](docs/images/panel-spawner.jpg) |
+| ![Vice Suite Quick GPS](docs/images/quick-gps.jpg) | ![Vice Suite Native GPS Route](docs/images/quick-gps-route.jpg) |
 
-| Vehicle Controls | Frosted Spawn Toast |
+| Player Panel | Wanted Level (`0–6` Stars) |
 | :---: | :---: |
-| ![Vice Suite Vehicle Controls](docs/images/panel-vehicle.jpg) | ![Vice Suite Spawn Toast](docs/images/toast-spawn.jpg) |
+| ![Vice Suite Player Panel](docs/images/panel-player.jpg) | ![Vice Suite Wanted Level](docs/images/panel-wanted.jpg) |
+
+| Vehicle Spawner (`11 Classes · 254 Rides`) | A–Z Vehicle Catalog |
+| :---: | :---: |
+| ![Vice Suite Vehicle Spawner](docs/images/panel-spawner.jpg) | ![Vice Suite A-Z Spawner Catalog](docs/images/panel-spawner-az.jpg) |
+
+| Vehicle Controls | GPS Tracker Quick-Disable Toast |
+| :---: | :---: |
+| ![Vice Suite Vehicle Controls](docs/images/panel-vehicle.jpg) | ![Vice Suite GPS Tracker Toast](docs/images/toast-tracker.jpg) |
+
+| World & Warp (Time, Weather & Seasons) | Frosted Spawn Toast |
+| :---: | :---: |
+| ![Vice Suite World & Warp](docs/images/panel-world.jpg) | ![Vice Suite Spawn Toast](docs/images/toast-spawn.jpg) |
 
 ---
 
