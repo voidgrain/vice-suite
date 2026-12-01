@@ -19,6 +19,7 @@ namespace {
 	const int kMaxBuffers = 16;
 	uint64_t s_buffers[kMaxBuffers];
 	std::atomic<int> s_count{0};
+	std::atomic<uint32_t> s_gen{0};
 	uint64_t s_flipSeq = 0;
 	int32_t s_flipBuf = -1;
 
@@ -30,12 +31,15 @@ namespace {
 		if (attr)
 			Log("display %ux%u fmt 0x%llx tiling %d", attr->width, attr->height,
 				(unsigned long long)attr->pixelFormat, attr->tilingMode);
+		bool changed = false;
 		for (int i = 0; buffers && i < num; i++) {
 			int slot = start + i;
 			if (slot < 0 || slot >= kMaxBuffers) continue;
 			s_buffers[slot] = (uint64_t)buffers[i].data;
 			if (slot + 1 > s_count.load()) s_count.store(slot + 1);
+			changed = true;
 		}
+		if (changed) s_gen.store(s_gen.load() + 1u);
 		return ret;
 	}
 
@@ -70,6 +74,8 @@ bool Install(uint64_t base, uint64_t end)
 }
 
 int BufferCount() { return s_count.load(); }
+
+uint32_t BufferGen() { return s_gen.load(); }
 
 uint64_t BufferAddress(int index)
 {

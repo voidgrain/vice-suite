@@ -29,7 +29,8 @@ const uint64_t GOT_sceVideoOutSubmitFlip       = 0xA3EAA70;
 const uint64_t GOT_sceVideoOutGetFlipStatus    = 0xA3EAA78;
 const uint64_t GOT_sceAgcDcbSetFlip            = 0xA3EB6C0;
 
-const uint64_t ImageSize = 0xE7C8000;
+const uint64_t ImageSize    = 0xE7C8000;
+const uint64_t MinImageSize = 0xE700000;
 
 // cheat effect table, 16 function pointers
 const uint64_t CheatTable      = 0x9ECE1D0;
@@ -101,6 +102,14 @@ const uint64_t ArchetypeMap         = 0xE561800;
 const uint64_t EntityPools          = 0xE799500;
 const uint64_t VehiclePoolPtr       = 0xE799518;  // EntityPools[3]
 const uint64_t PhysicsLockSingleton = 0xE6B6F10;
+
+// SceVideoOut live display globals (01.002.001, firmware-independent)
+const uint64_t VideoOutHandle       = 0xE3BD530;  // i32 main SceVideoOut handle
+const uint64_t VideoOutBuffers      = 0xE3BEE20;  // SceVideoOutBuffers[6] (stride 0x20, data* at +0x00)
+const uint64_t VideoOutWidth        = 0xE7BBA84;  // u32 display width (3840)
+const uint64_t VideoOutHeight       = 0xE7BBA88;  // u32 display height (2160)
+const uint64_t VideoOutFmt          = 0xE7BBA94;  // u8 format enum (10=HDR PQ, 28/29=SDR)
+const uint64_t VideoOutBufCount     = 0xE7BBAC4;  // i32 registered swapchain buffer count
 
 // Quick GPS native minimap, localization & waypoint hooks (01.002.001)
 const uint64_t BlipPool             = 0xE769488;  // fwPool<CBlip>*

@@ -64,8 +64,10 @@ namespace {
 				if (addr >= start[i] && addr + len <= end[i]) return true;
 			}
 			SceKernelVirtualQueryInfo info;
+			memset(&info, 0, sizeof(info));
 			if (sceKernelVirtualQuery((void*)addr, 0, &info, sizeof(info)) < 0) return false;
-			if (!info.isCommitted || !(info.protection & SCE_KERNEL_PROT_CPU_READ)) return false;
+			if (!(info.isCommitted || info.isDirectMemory || info.isMapped) ||
+				!(info.protection & SCE_KERNEL_PROT_CPU_READ)) return false;
 			uint64_t s = (uint64_t)info.start;
 			uint64_t e = (uint64_t)info.end;
 			if (s > addr || e < addr + len) return false;

@@ -70,11 +70,19 @@ void Notify(const char* msg) {
 
 namespace {
     void* ResolveAny(payload_args_t* args, const char* name) {
+        if (!args || !args->dlsym) return nullptr;
         void* fn = nullptr;
         if (args->dlsym(0x2001, name, &fn) == 0 && fn) return fn;
         if (args->dlsym(0x1, name, &fn) == 0 && fn) return fn;
         if (args->dlsym(0x2, name, &fn) == 0 && fn) return fn;
+        if (args->dlsym(0x2000, name, &fn) == 0 && fn) return fn;
         return nullptr;
+    }
+
+    inline bool IsResolvedGotImport(uint64_t val, uint64_t ebootStart, uint64_t ebootEnd) {
+        if (val < 0x100000ull) return false;
+        if (ebootStart && val >= ebootStart && val < ebootEnd) return false;
+        return true;
     }
 
 #ifdef AUTOLOAD_DAEMON
@@ -85,8 +93,10 @@ namespace {
 
     struct TrackedPid {
         int32_t pid;
-        uint8_t state;   // 0=probing, 1=injected, 2=skipped_other_game
+        uint8_t state;      // 0=probing, 1=injected, 2=skipped_other_game
         uint8_t misses;
+        uint8_t loggedMaps;
+        uint8_t pad0;
         uint64_t mailboxAddr;
     };
 
@@ -208,7 +218,7 @@ namespace {
                     if (idx >= 0 && tracked[idx].state != 0) continue;
                     if (idx < 0 && trackedCount < 16) {
                         idx = trackedCount++;
-                        tracked[idx] = { pid, 0, 0, 0 };
+                        tracked[idx] = { pid, 0, 0, 0, 0, 0 };
                         LogHex("detected eboot.bin pid=", (uint64_t)(uint32_t)pid);
                     }
                     if (idx < 0) continue;
@@ -218,30 +228,42 @@ namespace {
                     if (!maps.lkBase || !maps.ebootStart) continue;
 
                     uint64_t imgSz = maps.ebootEnd - maps.ebootStart;
-                    if (imgSz != kGameImageSize) {
+                    if (!tracked[idx].loggedMaps) {
+                        tracked[idx].loggedMaps = 1;
+                        LogHex("eboot start=", maps.ebootStart);
+                        LogHex("eboot size=", imgSz);
+                        LogHex("libkernel base=", maps.lkBase);
+                    }
+                    if (imgSz < kGameMinImageSize || imgSz > kGameMaxImageSize) {
                         tracked[idx].misses++;
-                        if (tracked[idx].misses >= 4) {
+                        if (tracked[idx].misses >= 10) {
                             LogHex("skipping non-GTAVI eboot size=", imgSz);
                             tracked[idx].state = 2;
                         }
                         continue;
                     }
 
-                    uint64_t cheat2 = 0;
+                    uint64_t cheat2 = 0, cheat3 = 0;
                     if (!DbgReadMem(sock, pid, maps.ebootStart + kGameCheatTable2, &cheat2, 8)) continue;
-                    if (cheat2 == 0) continue;
-                    if (cheat2 != maps.ebootStart + kGameCheatHealRepair) {
+                    if (cheat2 == 0) continue; // still loading; never count as a miss
+                    if (!DbgReadMem(sock, pid, maps.ebootStart + kGameCheatTable3, &cheat3, 8)) continue;
+                    if (cheat2 != maps.ebootStart + kGameCheatHealRepair ||
+                        cheat3 != maps.ebootStart + kGameCheatWantedUp) {
                         tracked[idx].misses++;
-                        if (tracked[idx].misses >= 4) {
+                        if (tracked[idx].misses >= 6) {
                             LogHex("skipping mismatched cheat table=", cheat2);
                             tracked[idx].state = 2;
                         }
                         continue;
                     }
 
+                    // Wait until rtld has resolved GOT_scePadReadState to an external libScePad import
+                    // (avoid injecting while the slot still holds an unresolved lazy PLT stub inside eboot).
                     uint64_t origPad = 0;
-                    if (!DbgReadMem(sock, pid, maps.ebootStart + kGameGotScePadReadState, &origPad, 8) || !origPad)
+                    if (!DbgReadMem(sock, pid, maps.ebootStart + kGameGotScePadReadState, &origPad, 8) ||
+                        !IsResolvedGotImport(origPad, maps.ebootStart, maps.ebootEnd)) {
                         continue;
+                    }
 
                     g_sys.close(sock);
                     sock = -1;
@@ -252,8 +274,11 @@ namespace {
                     if (sock < 0) break;
 
                     uint64_t freshPad = 0;
-                    if (!DbgReadMem(sock, pid, maps.ebootStart + kGameGotScePadReadState, &freshPad, 8) || !freshPad)
+                    if (!DbgReadMem(sock, pid, maps.ebootStart + kGameGotScePadReadState, &freshPad, 8) ||
+                        !IsResolvedGotImport(freshPad, maps.ebootStart, maps.ebootEnd)) {
                         continue;
+                    }
+                    LogHex("resolved GOT_scePadReadState=", freshPad);
 
                     uint64_t mbAddr = 0;
                     int rc = InjectIntoGame(sock, pid, maps.ebootStart, maps.lkBase, maps.lkEnd, freshPad, true, &mbAddr);
@@ -265,6 +290,11 @@ namespace {
                         activeIdx = idx;
                     } else {
                         LogHex("inject failed rc=", (uint64_t)(int64_t)rc);
+                        tracked[idx].misses++;
+                        if (tracked[idx].misses >= 5) {
+                            LogLine("giving up on pid after 5 failed inject attempts");
+                            tracked[idx].state = 2;
+                        }
                     }
                     break;
                 }
@@ -282,6 +312,9 @@ namespace {
 #endif
 
     int LoaderMain(payload_args_t* args) {
+        // PS5 payload loaders (elfldr/etaHEN) use malloc() and do NOT zero .bss!
+        z_memset(&g_sys, 0, sizeof(g_sys));
+
         #define RES(fn, sym) g_sys.fn = (decltype(g_sys.fn))ResolveAny(args, sym)
         RES(open, "sceKernelOpen");     if (!g_sys.open) RES(open, "open");
         RES(read, "sceKernelRead");     if (!g_sys.read) RES(read, "read");
@@ -327,39 +360,71 @@ namespace {
         }
         uint32_t procCount = 0;
         if (!RecvAll(sock, &procCount, 4)) { g_sys.close(sock); return -4; }
-        int32_t gamePid = -1;
+        int32_t ebootPids[16];
+        int ebootCount = 0;
         for (uint32_t i = 0; i < procCount; i++) {
             struct { char name[32]; int32_t pid; } __attribute__((packed)) pe;
             if (!RecvAll(sock, &pe, sizeof(pe))) { g_sys.close(sock); return -4; }
             pe.name[31] = 0;
-            if (z_strcmp(pe.name, "eboot.bin") == 0) gamePid = pe.pid;
+            if (z_strcmp(pe.name, "eboot.bin") == 0 && ebootCount < 16) ebootPids[ebootCount++] = pe.pid;
         }
-        if (gamePid < 0) {
+        if (ebootCount == 0) {
             LogLine("GTA VI (eboot.bin) is not running");
             Notify("Vice Suite: launch GTA VI first");
             g_sys.close(sock);
             return -5;
         }
 
+        int32_t gamePid = -1;
         ProcMapsInfo maps;
-        if (!QueryProcMaps(sock, gamePid, &maps)) {
-            LogLine("CMD_PROC_MAPS failed");
-            g_sys.close(sock);
-            return -6;
+        z_memset(&maps, 0, sizeof(maps));
+        for (int i = 0; i < ebootCount; i++) {
+            ProcMapsInfo cand;
+            if (!QueryProcMaps(sock, ebootPids[i], &cand) || !cand.lkBase) continue;
+            uint64_t base = cand.ebootStart ? cand.ebootStart : kGameEbootBaseDefault;
+            uint64_t sz = (cand.ebootEnd > base) ? (cand.ebootEnd - base) : kGameImageSize;
+            if (sz < kGameMinImageSize || sz > kGameMaxImageSize) continue;
+            uint64_t c2 = 0, c3 = 0;
+            if (DbgReadMem(sock, ebootPids[i], base + kGameCheatTable2, &c2, 8) &&
+                DbgReadMem(sock, ebootPids[i], base + kGameCheatTable3, &c3, 8) &&
+                c2 == base + kGameCheatHealRepair && c3 == base + kGameCheatWantedUp) {
+                gamePid = ebootPids[i];
+                maps = cand;
+                break;
+            }
         }
-        if (!maps.lkBase) {
-            LogLine("libkernel.sprx not found");
+        if (gamePid < 0) {
+            LogLine("GTA VI 01.002.001 eboot.bin not found");
+            Notify("Vice Suite: GTA VI 01.002.001 not running");
             g_sys.close(sock);
-            return -7;
+            return -5;
         }
+
         uint64_t ebootBase = maps.ebootStart ? maps.ebootStart : kGameEbootBaseDefault;
+        uint64_t ebootEnd  = (maps.ebootEnd > ebootBase) ? maps.ebootEnd : (ebootBase + kGameImageSize);
+        LogHex("target pid=", (uint64_t)(uint32_t)gamePid);
+        LogHex("eboot start=", ebootBase);
+        LogHex("eboot size=", ebootEnd - ebootBase);
+        LogHex("libkernel base=", maps.lkBase);
 
         uint64_t origPad = 0;
-        if (!DbgReadMem(sock, gamePid, ebootBase + kGameGotScePadReadState, &origPad, 8) || !origPad) {
-            LogLine("Failed to read GOT_scePadReadState");
+        for (int tries = 0; tries < 20; tries++) {
+            if (DbgReadMem(sock, gamePid, ebootBase + kGameGotScePadReadState, &origPad, 8) &&
+                IsResolvedGotImport(origPad, ebootBase, ebootEnd)) {
+                break;
+            }
+            origPad = 0;
+            if (g_sys.usleep) g_sys.usleep(500000u);
+            else if (g_sys.sleep) g_sys.sleep(1);
+            else break;
+        }
+        if (!origPad) {
+            LogLine("GOT_scePadReadState not resolved yet");
+            Notify("Vice Suite: wait for GTA VI to finish loading");
             g_sys.close(sock);
             return -10;
         }
+        LogHex("resolved GOT_scePadReadState=", origPad);
 
         int rc = InjectIntoGame(sock, gamePid, ebootBase, maps.lkBase, maps.lkEnd, origPad, false);
         g_sys.close(sock);

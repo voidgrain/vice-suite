@@ -21,9 +21,13 @@ namespace Loader {
 // GTA VI PPSA38500 01.002.001 offsets (firmware-agnostic)
 constexpr uint64_t kGameEbootBaseDefault     = 0x400000ull;
 constexpr uint64_t kGameImageSize            = 0xE7C8000ull;
+constexpr uint64_t kGameMinImageSize         = 0xE700000ull;
+constexpr uint64_t kGameMaxImageSize         = 0x12000000ull;
 constexpr uint64_t kGameGotScePadReadState   = 0xA3EA780ull;
 constexpr uint64_t kGameCheatTable2          = 0x9ECE1D0ull + 16ull;
+constexpr uint64_t kGameCheatTable3          = 0x9ECE1D0ull + 24ull;
 constexpr uint64_t kGameCheatHealRepair      = 0x53775C0ull;
+constexpr uint64_t kGameCheatWantedUp        = 0x5377AC0ull;
 
 // FreeBSD / PS5 immutable kernel syscall numbers
 constexpr uint32_t kSysClockGettime          = 232u; // 0x0E8

@@ -29,8 +29,8 @@ namespace {
 	bool     s_cacheBuilt = false;
 	uint32_t s_cacheSentinel = 0;
 	uint32_t s_fadeSentinel = 0;
-	uint32_t s_lastCardH[2] = {};
-	uint32_t s_lastPromptKey[2] = {};
+	uint32_t s_lastCardH[kMaxDispBufs] = {};
+	uint32_t s_lastPromptKey[kMaxDispBufs] = {};
 
 	uint32_t s_promptActiveBlocks[kQgpsCols * (kQgpsPromptH / 8u)];
 	uint32_t s_promptActiveCount = 0;
@@ -591,7 +591,7 @@ bool DrawQuickGps(uint64_t buffer, int bufIdx, bool allowBlur, uint64_t nowMs, u
 		}
 	}
 
-	bool canRead = (bufIdx >= 0 && bufIdx < 2 && g_readable[bufIdx]);
+	bool canRead = (bufIdx >= 0 && bufIdx < kMaxDispBufs && g_readable[bufIdx]);
 	int matches = (canRead && g_qgpsSentPx[bufIdx] != 0u)
 		? CountQuickGpsSentinels(buffer, g_qgpsSentPx[bufIdx], g_qgpsSentBotY[bufIdx]) : 0;
 	if (!isFrontBuf && matches >= 2 && matches < 6) return false;
@@ -600,7 +600,7 @@ bool DrawQuickGps(uint64_t buffer, int bufIdx, bool allowBlur, uint64_t nowMs, u
 
 	if (fade255 < 255u) {
 		if (hasAny) return false;
-		if (fseq != 0 && bufIdx >= 0 && bufIdx < 2 && fseq == g_qgpsFadeSeq[bufIdx]) return false;
+		if (fseq != 0 && bufIdx >= 0 && bufIdx < kMaxDispBufs && fseq == g_qgpsFadeSeq[bufIdx]) return false;
 	} else if (s_cacheBuilt && s_cacheHdr == g_hdrMode && allIntact && g_qgpsSentPx[bufIdx] == s_cacheSentinel) {
 		return false;
 	}
@@ -627,7 +627,7 @@ bool DrawQuickGps(uint64_t buffer, int bufIdx, bool allowBlur, uint64_t nowMs, u
 	const uint32_t kCornerCols = (kCornerR + 3u) / 4u;
 	const uint32_t kCornerRows = (kCornerR + 7u) / 8u;
 	const uint32_t promptKey = s_cachePromptKey;
-	const bool prevWasFull = allIntact && bufIdx >= 0 && bufIdx < 2 &&
+	const bool prevWasFull = allIntact && bufIdx >= 0 && bufIdx < kMaxDispBufs &&
 		g_qgpsSentPx[bufIdx] != s_fadeSentinel;
 	const bool sameLayoutOnDirty = prevWasFull && s_lastCardH[bufIdx] == cardH;
 	const bool skipDirtyCorners = sameLayoutOnDirty && fade255 == 255u;
@@ -724,7 +724,7 @@ bool DrawQuickGps(uint64_t buffer, int bufIdx, bool allowBlur, uint64_t nowMs, u
 		DrawOuterDropShadow(buffer, kQgpsX, kQgpsY, kQgpsW, cardH, fade255);
 	}
 
-	if (bufIdx >= 0 && bufIdx < 2) {
+	if (bufIdx >= 0 && bufIdx < kMaxDispBufs) {
 		g_qgpsSentPx[bufIdx] = stampSent;
 		g_qgpsSentBotY[bufIdx] = botY;
 		g_qgpsFadeSeq[bufIdx] = fseq;
@@ -745,7 +745,7 @@ void PublishQuickGps(const QuickGps::View& view)
 			g_qgps.open = false;
 			g_qgpsClosing = true;
 			g_qgpsCloseStartMs = now;
-			g_qgpsFadeSeq[0] = g_qgpsFadeSeq[1] = 0;
+			memset(g_qgpsFadeSeq, 0, sizeof(g_qgpsFadeSeq));
 		}
 		s_animValid = false;
 		return;
@@ -753,7 +753,7 @@ void PublishQuickGps(const QuickGps::View& view)
 	if (!wasOpen) {
 		g_qgpsClosing = false;
 		g_qgpsOpenStartMs = now;
-		g_qgpsFadeSeq[0] = g_qgpsFadeSeq[1] = 0;
+		memset(g_qgpsFadeSeq, 0, sizeof(g_qgpsFadeSeq));
 		s_animValid = false;
 	}
 

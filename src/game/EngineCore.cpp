@@ -339,16 +339,20 @@ namespace Detail {
 	bool Readable(uint64_t addr, uint64_t len)
 	{
 		SceKernelVirtualQueryInfo info;
+		memset(&info, 0, sizeof(info));
 		if (sceKernelVirtualQuery((void*)addr, 0, &info, sizeof(info)) < 0) return false;
-		return info.isCommitted && (info.protection & SCE_KERNEL_PROT_CPU_READ) &&
+		return (info.isCommitted || info.isDirectMemory || info.isMapped) &&
+			(info.protection & SCE_KERNEL_PROT_CPU_READ) &&
 			(uint64_t)info.start <= addr && (uint64_t)info.end >= addr + len;
 	}
 
 	bool WritablePtr(uint64_t addr, uint64_t len)
 	{
 		SceKernelVirtualQueryInfo info;
+		memset(&info, 0, sizeof(info));
 		if (sceKernelVirtualQuery((void*)addr, 0, &info, sizeof(info)) < 0) return false;
-		return info.isCommitted && (info.protection & SCE_KERNEL_PROT_CPU_WRITE) &&
+		return (info.isCommitted || info.isDirectMemory || info.isMapped) &&
+			(info.protection & SCE_KERNEL_PROT_CPU_WRITE) &&
 			(uint64_t)info.start <= addr && (uint64_t)info.end >= addr + len;
 	}
 
@@ -377,9 +381,9 @@ namespace Detail {
 bool Init(uint64_t base, uint64_t end)
 {
 	g_base = base;
-	if (end - base != ImageSize) {
+	if (end <= base || (end - base) < MinImageSize) {
 		s_reason = "unsupported game version";
-		Log("image size 0x%llx, expected 0x%llx", (unsigned long long)(end - base), (unsigned long long)ImageSize);
+		Log("image size 0x%llx, expected >= 0x%llx", (unsigned long long)(end - base), (unsigned long long)MinImageSize);
 		return false;
 	}
 	uint64_t table = base + CheatTable;

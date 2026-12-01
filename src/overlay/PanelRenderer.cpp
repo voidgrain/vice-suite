@@ -24,9 +24,9 @@ namespace {
 	uint32_t s_promptActiveBlocks[kBlockCols * (kPromptZoneH / 8u)];
 	uint32_t s_promptActiveCount = 0;
 	alignas(16) uint32_t s_fadeChunkCur[64][32];
-	uint32_t s_panelLastCardH[2] = {};
-	uint32_t s_panelLastPromptKey[2] = {};
-	bool     s_panelLastHasDesc[2] = {};
+	uint32_t s_panelLastCardH[kMaxDispBufs] = {};
+	uint32_t s_panelLastPromptKey[kMaxDispBufs] = {};
+	bool     s_panelLastHasDesc[kMaxDispBufs] = {};
 	uint32_t s_revSeq = 0;
 
 	// Weighted UI motion state (60 Hz fixed-point interpolation on MainThread)
@@ -779,7 +779,7 @@ namespace Detail {
 			}
 		}
 
-		bool canRead = (bufIdx >= 0 && bufIdx < 2 && g_readable[bufIdx]);
+		bool canRead = (bufIdx >= 0 && bufIdx < kMaxDispBufs && g_readable[bufIdx]);
 		int matches = (canRead && g_sentinelPx[bufIdx] != 0)
 			? CountPanelSentinels(buffer, g_sentinelPx[bufIdx], g_sentBotY[bufIdx]) : 0;
 		if (!isFrontBuf && matches >= 2 && matches < 6) return false;
@@ -788,7 +788,7 @@ namespace Detail {
 
 		if (openFade255 < 255u) {
 			if (hasAnyPanel) return false;
-			if (fseq != 0 && bufIdx >= 0 && bufIdx < 2 && fseq == g_panelFadeSeq[bufIdx]) return false;
+			if (fseq != 0 && bufIdx >= 0 && bufIdx < kMaxDispBufs && fseq == g_panelFadeSeq[bufIdx]) return false;
 		} else if (s_cacheBuilt && s_cacheHdr == g_hdrMode && allIntact && g_sentinelPx[bufIdx] == s_cacheSentinel) {
 			return false;
 		}
@@ -821,7 +821,7 @@ namespace Detail {
 		const uint32_t kCornerRows = (kCornerR + 7u) / 8u;
 		const bool hasDesc = s_cacheHasDesc;
 		const uint32_t promptKey = s_cachePromptKey;
-		const bool prevWasFull = allIntact && bufIdx >= 0 && bufIdx < 2 &&
+		const bool prevWasFull = allIntact && bufIdx >= 0 && bufIdx < kMaxDispBufs &&
 			g_sentinelPx[bufIdx] != s_panelFadeSentinel;
 		const bool sameLayoutOnDirty = prevWasFull && s_panelLastCardH[bufIdx] == cardH;
 		const bool skipDirtyCorners = sameLayoutOnDirty && openFade255 == 255u &&
@@ -927,7 +927,7 @@ namespace Detail {
 		}
 		if (stats) stats->shadowUs += sceKernelGetProcessTime() - t4;
 
-		if (bufIdx >= 0 && bufIdx < 2) {
+		if (bufIdx >= 0 && bufIdx < kMaxDispBufs) {
 			g_sentinelPx[bufIdx] = stampSent;
 			g_sentBotY[bufIdx] = botY;
 			g_panelFadeSeq[bufIdx] = fseq;
@@ -948,7 +948,7 @@ void Publish(bool open)
 			s.open = false;
 			g_closing = true;
 			g_closeStartMs = now;
-			g_panelFadeSeq[0] = g_panelFadeSeq[1] = 0;
+			memset(g_panelFadeSeq, 0, sizeof(g_panelFadeSeq));
 		}
 		s_animValid = false;
 		return;
@@ -956,7 +956,7 @@ void Publish(bool open)
 	if (!s.open) {
 		g_closing = false;
 		g_openStartMs = now;
-		g_panelFadeSeq[0] = g_panelFadeSeq[1] = 0;
+		memset(g_panelFadeSeq, 0, sizeof(g_panelFadeSeq));
 		s_animValid = false;
 	}
 

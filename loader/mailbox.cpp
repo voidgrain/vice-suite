@@ -10,15 +10,14 @@ void ReplacePreviousDaemon()
     int32_t myPid = g_sys.getpid();
     const char* pidPath = "/data/ViceSuite/autoloader.pid";
 
+    int32_t savedPid = 0;
     if (g_sys.read) {
         int rfd = g_sys.open(pidPath, 0 /*O_RDONLY*/, 0);
         if (rfd >= 0) {
             int32_t oldPid = 0;
-            if (g_sys.read(rfd, &oldPid, sizeof(oldPid)) == (int64_t)sizeof(oldPid)) {
-                if (oldPid > 1 && oldPid != myPid) {
-                    g_sys.kill(oldPid, 9);
-                    LogHex("replaced old daemon pid=", (uint64_t)(uint32_t)oldPid);
-                }
+            if (g_sys.read(rfd, &oldPid, sizeof(oldPid)) == (int64_t)sizeof(oldPid) &&
+                oldPid > 1 && oldPid != myPid) {
+                savedPid = oldPid;
             }
             g_sys.close(rfd);
         }
@@ -27,10 +26,12 @@ void ReplacePreviousDaemon()
     int sock = ConnectPs5Debug();
     if (sock >= 0) {
         char myName[32];
+        char savedName[32];
         z_memset(myName, 0, sizeof(myName));
-        int32_t pids[16];
-        char names[16][32];
-        int nMatch = 0;
+        z_memset(savedName, 0, sizeof(savedName));
+        int32_t pids[32];
+        char names[32][32];
+        int nCand = 0;
         if (DbgCmd(sock, CMD_PROC_LIST, nullptr, 0)) {
             uint32_t procCount = 0;
             if (RecvAll(sock, &procCount, 4)) {
@@ -40,18 +41,29 @@ void ReplacePreviousDaemon()
                     pe.name[31] = 0;
                     if (pe.pid == myPid) {
                         z_memcpy(myName, pe.name, 32);
-                    } else if (pe.name[0] == 'e' && pe.name[1] == 'p' && nMatch < 16) {
-                        pids[nMatch] = pe.pid;
-                        z_memcpy(names[nMatch], pe.name, 32);
-                        nMatch++;
+                    } else {
+                        if (savedPid > 1 && pe.pid == savedPid) {
+                            z_memcpy(savedName, pe.name, 32);
+                        }
+                        if (nCand < 32 &&
+                            (z_contains(pe.name, "ViceSuite") || (pe.name[0] == 'e' && pe.name[1] == 'p'))) {
+                            pids[nCand] = pe.pid;
+                            z_memcpy(names[nCand], pe.name, 32);
+                            nCand++;
+                        }
                     }
                 }
             }
         }
         g_sys.close(sock);
         if (myName[0]) {
-            for (int i = 0; i < nMatch; i++) {
-                if (z_strcmp(names[i], myName) == 0 && pids[i] != myPid) {
+            // Only kill savedPid if it still belongs to the same daemon process name (guards against recycled PIDs after reboot).
+            if (savedPid > 1 && savedName[0] && z_strcmp(savedName, myName) == 0) {
+                g_sys.kill(savedPid, 9);
+                LogHex("replaced old daemon pid=", (uint64_t)(uint32_t)savedPid);
+            }
+            for (int i = 0; i < nCand; i++) {
+                if (pids[i] != myPid && pids[i] != savedPid && z_strcmp(names[i], myName) == 0) {
                     g_sys.kill(pids[i], 9);
                     LogHex("killed older same-name daemon pid=", (uint64_t)(uint32_t)pids[i]);
                 }

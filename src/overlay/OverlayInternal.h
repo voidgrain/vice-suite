@@ -13,6 +13,7 @@ namespace Detail {
 // Display: 3840x2160, 64 KB tiles of 128x128 pixels
 constexpr uint32_t kBlocksPerRow = 30;
 constexpr uint64_t kBufferBytes  = 0x1FE0000;
+constexpr int      kMaxDispBufs  = 8;
 
 inline uint64_t TiledOffset(uint32_t x, uint32_t y)
 {
@@ -263,9 +264,9 @@ extern bool     g_qgpsCacheValid;
 extern bool     g_qgpsClosing;
 extern uint64_t g_qgpsOpenStartMs;
 extern uint64_t g_qgpsCloseStartMs;
-extern uint32_t g_qgpsSentPx[2];
-extern uint32_t g_qgpsSentBotY[2];
-extern uint64_t g_qgpsFadeSeq[2];
+extern uint32_t g_qgpsSentPx[kMaxDispBufs];
+extern uint32_t g_qgpsSentBotY[kMaxDispBufs];
+extern uint64_t g_qgpsFadeSeq[kMaxDispBufs];
 
 extern uint8_t g_cornerCov[kCornerR * kCornerR];
 extern uint8_t g_cornerRim[kCornerR * kCornerR];
@@ -287,22 +288,23 @@ extern bool     g_toastCacheValid;
 extern bool     g_speedoCacheValid;
 extern bool     g_closing;
 extern uint64_t g_closeStartMs;
-extern uint32_t g_sentinelPx[2];
-extern uint32_t g_sentBotY[2];
-extern uint32_t g_toastSentPx[2];
-extern uint32_t g_toastSentY[2];
-extern uint32_t g_speedoSentPx[2];
-extern uint64_t g_toastDrawSeq[2];
-extern uint32_t g_toastDrawRev[2];
-extern uint64_t g_speedoDrawSeq[2];
+extern uint32_t g_sentinelPx[kMaxDispBufs];
+extern uint32_t g_sentBotY[kMaxDispBufs];
+extern uint32_t g_toastSentPx[kMaxDispBufs];
+extern uint32_t g_toastSentY[kMaxDispBufs];
+extern uint32_t g_speedoSentPx[kMaxDispBufs];
+extern uint64_t g_toastDrawSeq[kMaxDispBufs];
+extern uint32_t g_toastDrawRev[kMaxDispBufs];
+extern uint64_t g_speedoDrawSeq[kMaxDispBufs];
 extern uint32_t g_toastCachedRev;
 extern int      g_speedoCachedVal;
 extern uint64_t g_openStartMs;
-extern uint64_t g_panelFadeSeq[2];
+extern uint64_t g_panelFadeSeq[kMaxDispBufs];
 
-extern uint64_t g_buffers[2];
-extern bool     g_writable[2];
-extern bool     g_readable[2];
+extern uint64_t g_buffers[kMaxDispBufs];
+extern bool     g_writable[kMaxDispBufs];
+extern bool     g_readable[kMaxDispBufs];
+extern int      g_bufCount;
 extern bool     g_hdrMode;
 extern uint32_t g_hdrAlphaBits;
 

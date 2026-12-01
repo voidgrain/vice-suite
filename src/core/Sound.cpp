@@ -18,6 +18,8 @@ namespace {
 
 	AudioOutput_t s_outputFn = nullptr;
 	int32_t s_port = -1;
+	uint64_t s_ebootBase = 0;
+	uint64_t s_ebootEnd = 0;
 	std::atomic<uint32_t> s_req{0}; // (Effect << 28) | seq
 
 	bool ReadablePtr(uint64_t addr, uint64_t len)
@@ -25,8 +27,50 @@ namespace {
 		SceKernelVirtualQueryInfo info;
 		memset(&info, 0, sizeof(info));
 		if (sceKernelVirtualQuery((void*)addr, 0, &info, sizeof(info)) < 0) return false;
-		return info.isCommitted && (info.protection & SCE_KERNEL_PROT_CPU_READ) &&
+		return (info.isCommitted || info.isDirectMemory || info.isMapped) &&
+			(info.protection & SCE_KERNEL_PROT_CPU_READ) &&
 			(uint64_t)info.start <= addr && (uint64_t)info.end >= addr + len;
+	}
+
+	bool IsExternalImport(uint64_t fn)
+	{
+		if (fn < 0x100000ull) return false;
+		if (s_ebootBase && fn >= s_ebootBase && fn < s_ebootEnd) return false;
+		return true;
+	}
+
+	bool TryOpenPort()
+	{
+		if (s_port >= 0 && s_outputFn) return true;
+		if (!s_ebootBase || s_ebootEnd <= s_ebootBase) return false;
+
+		uint64_t openSlot = s_ebootBase + Offsets::GOT_sceAudioOutOpen;
+		uint64_t outSlot  = s_ebootBase + Offsets::GOT_sceAudioOutOutput;
+		if (!ReadablePtr(openSlot, 8) || !ReadablePtr(outSlot, 8)) return false;
+
+		uint64_t openRaw = *(const volatile uint64_t*)openSlot;
+		uint64_t outRaw  = *(const volatile uint64_t*)outSlot;
+		if (!IsExternalImport(openRaw) || !IsExternalImport(outRaw)) return false;
+
+		auto openFn = (AudioOpen_t)openRaw;
+		s_outputFn  = (AudioOutput_t)outRaw;
+
+		SceUserServiceUserId uid = 0xFF;
+		sceUserServiceGetInitialUser(&uid);
+
+		const int32_t types[2] = { 0 /*MAIN*/, 1 /*BGM*/ };
+		int32_t port = -1;
+		for (int t = 0; t < 2 && port < 0; t++) {
+			port = openFn(uid, types[t], 0, kGrain, kSampleRate, 1 /*S16_STEREO*/);
+			if (port < 0 && uid != 0xFF) {
+				port = openFn(0xFF, types[t], 0, kGrain, kSampleRate, 1 /*S16_STEREO*/);
+			}
+		}
+		if (port < 0) return false;
+
+		s_port = port;
+		Log("sound: AudioOut port %d ready", s_port);
+		return true;
 	}
 
 	// Fast integer sine approximation: phase [0..65535] -> [-32767..32767]
@@ -180,7 +224,21 @@ namespace {
 	void* AudioThread(void*)
 	{
 		uint32_t last = s_req.load();
+		int initRetries = 0;
 		for (;;) {
+			if (s_port < 0) {
+				if (TryOpenPort()) {
+					last = s_req.load();
+					continue;
+				}
+				initRetries++;
+				if (initRetries >= 60) {
+					Log("sound: AudioOut unavailable after 30s");
+					return nullptr;
+				}
+				sceKernelUsleep(500000);
+				continue;
+			}
 			uint32_t cur = s_req.load();
 			if (cur != last) {
 				last = cur;
@@ -196,33 +254,11 @@ namespace {
 
 void Start(uint64_t ebootBase, uint64_t ebootEnd)
 {
-	if (!ebootBase || (ebootEnd - ebootBase) != Offsets::ImageSize) return;
-	uint64_t openSlot = ebootBase + Offsets::GOT_sceAudioOutOpen;
-	uint64_t outSlot  = ebootBase + Offsets::GOT_sceAudioOutOutput;
-	if (!ReadablePtr(openSlot, 8) || !ReadablePtr(outSlot, 8)) return;
+	if (!ebootBase || ebootEnd <= ebootBase || (ebootEnd - ebootBase) < Offsets::MinImageSize) return;
+	s_ebootBase = ebootBase;
+	s_ebootEnd  = ebootEnd;
 
-	auto openFn = *(AudioOpen_t volatile*)openSlot;
-	s_outputFn  = *(AudioOutput_t volatile*)outSlot;
-	if (!openFn || !s_outputFn) return;
-
-	SceUserServiceUserId uid = 0xFF;
-	sceUserServiceGetInitialUser(&uid);
-
-	const int32_t types[2] = { 0 /*MAIN*/, 1 /*BGM*/ };
-	int32_t port = -1;
-	for (int t = 0; t < 2 && port < 0; t++) {
-		port = openFn(uid, types[t], 0, kGrain, kSampleRate, 1 /*S16_STEREO*/);
-		if (port < 0 && uid != 0xFF) {
-			port = openFn(0xFF, types[t], 0, kGrain, kSampleRate, 1 /*S16_STEREO*/);
-		}
-	}
-	if (port < 0) {
-		Log("sound: sceAudioOutOpen failed 0x%x", (unsigned)port);
-		return;
-	}
-
-	s_port = port;
-	Log("sound: AudioOut port %d ready", s_port);
+	TryOpenPort();
 
 	ScePthreadAttr attr;
 	scePthreadAttrInit(&attr);
