@@ -85,46 +85,39 @@ constexpr uint32_t kSpeedoCols   = kSpeedoW / 4;
 constexpr uint32_t kSpeedoRows   = kSpeedoH / 8;
 constexpr uint32_t kSpeedoBlocks = kSpeedoCols * kSpeedoRows;
 
-// Bottom-left Quick GPS Optical Lens Carousel (flush on native GTA VI 604px minimap rail, shares g_fgCache & g_panelBlur)
-constexpr uint32_t kQgpsW        = 604;
-constexpr uint32_t kQgpsX        = 64;   // matches minimap x = 64..668
-constexpr uint32_t kQgpsCardH    = 248;  // 44px live compass + 148px 5-slot optical ribbon + 56px dot rail
-constexpr uint32_t kQgpsPromptH  = 56;   // floating prompt strip clearing minimap N badge
-constexpr uint32_t kQgpsTotalH   = kQgpsCardH + kQgpsPromptH; // 304
-constexpr uint32_t kQgpsY        = 1440; // bottom = 1744 (24px cleanly above minimap y=1768 & N badge)
-constexpr uint32_t kQgpsCols     = kQgpsW / 4;          // 151
-constexpr uint32_t kQgpsCardRows = kQgpsCardH / 8;      // 31
-constexpr uint32_t kQgpsRows     = kQgpsTotalH / 8;     // 38
-constexpr uint32_t kQgpsBlocks   = kQgpsCols * kQgpsRows;
+// Left-rail Quick GPS Panel (aligned to minimap left rail x=64, vertically matches Main Menu y=416,
+// clears GTA VI minimap + car entry HUD by 370+ px, shares g_fgCache & g_panelBlur for 0 extra heap)
+constexpr uint32_t kQgpsW         = 804;
+constexpr uint32_t kQgpsX         = 64;
+constexpr uint32_t kQgpsY         = 416;
+constexpr uint32_t kQgpsHeaderH   = 108;
+constexpr uint32_t kQgpsTabBarH   = 76;
+constexpr uint32_t kQgpsPadTop    = 16;
+constexpr uint32_t kQgpsRowH      = 112;
+constexpr uint32_t kQgpsPadBot    = 20;
+constexpr uint32_t kQgpsMaxCardH  = 784; // 108 + 76 + 16 + 5*112 + 20 = 780 -> 784 (8px aligned)
+constexpr uint32_t kQgpsPromptH   = 88;  // matches Main Menu floating PlayStation prompt strip
+constexpr uint32_t kQgpsMaxTotalH = kQgpsMaxCardH + kQgpsPromptH; // 872 (bottom y=1288, clears HUD at y=1660)
+constexpr uint32_t kQgpsCols      = kQgpsW / 4;          // 201
+constexpr uint32_t kQgpsMaxRows   = kQgpsMaxTotalH / 8;  // 109
+constexpr uint32_t kQgpsMaxBlocks = kQgpsCols * kQgpsMaxRows;
 
-// Bottom-left Auto-Collapsed Ambient Route Cap (shares g_fgCache & g_panelBlur when menu & Quick GPS closed)
-constexpr uint32_t kCapW         = kQgpsW; // 604
-constexpr uint32_t kCapX         = kQgpsX; // 64
-constexpr uint32_t kCapH         = 64;
-constexpr uint32_t kCapY         = 1680;   // bottom = 1744 (exact same rail as Quick GPS, clears N badge)
-constexpr uint32_t kCapCols      = kCapW / 4;
-constexpr uint32_t kCapRows      = kCapH / 8;
-constexpr uint32_t kCapBlocks    = kCapCols * kCapRows;
-
-static_assert(kQgpsW % 4 == 0 && kQgpsCardH % 8 == 0 && kQgpsTotalH % 8 == 0, "qgps aligned");
-static_assert(kQgpsX % 4 == 0 && kQgpsY % 8 == 0 && kCapY % 8 == 0 && kCapH % 8 == 0, "qgps origin aligned");
-static_assert(kQgpsBlocks <= kMaxBlockCount && kCapBlocks <= kMaxBlockCount, "qgps fits inside shared g_fgCache");
+static_assert(kQgpsW % 4 == 0 && kQgpsMaxCardH % 8 == 0 && kQgpsMaxTotalH % 8 == 0, "qgps aligned");
+static_assert(kQgpsX % 4 == 0 && kQgpsY % 8 == 0, "qgps origin aligned");
+static_assert(kQgpsMaxBlocks <= kMaxBlockCount, "qgps fits inside shared g_fgCache");
 
 // Smooth 64x64 blur grids
 constexpr uint32_t kBlurStep    = 64;
-constexpr int kBlurW            = (int)(kW / kBlurStep) + 3;          // 16
-constexpr int kBlurH            = (int)(kMaxCardH / kBlurStep) + 3;   // 20
-constexpr int kQgpsBlurW        = (int)(kQgpsW / kBlurStep) + 3;      // 12
-constexpr int kQgpsBlurH        = (int)(kQgpsCardH / kBlurStep) + 3;  // 6
-constexpr int kCapBlurW         = kQgpsBlurW;                         // 12
-constexpr int kCapBlurH         = (int)(kCapH / kBlurStep) + 3;       // 4
-constexpr int kToastBlurW       = (int)(kToastW / kBlurStep) + 3;     // 13
-constexpr int kToastBlurH       = (int)(kToastH / kBlurStep) + 3;     // 5
-constexpr int kSpeedoBlurW      = (int)(kSpeedoW / kBlurStep) + 3;    // 6
-constexpr int kSpeedoBlurH      = (int)(kSpeedoH / kBlurStep) + 3;    // 4
+constexpr int kBlurW            = (int)(kW / kBlurStep) + 3;            // 17
+constexpr int kBlurH            = (int)(kMaxCardH / kBlurStep) + 3;     // 20
+constexpr int kQgpsBlurW        = (int)(kQgpsW / kBlurStep) + 3;        // 15
+constexpr int kQgpsBlurH        = (int)(kQgpsMaxCardH / kBlurStep) + 3; // 15
+constexpr int kToastBlurW       = (int)(kToastW / kBlurStep) + 3;       // 13
+constexpr int kToastBlurH       = (int)(kToastH / kBlurStep) + 3;       // 5
+constexpr int kSpeedoBlurW      = (int)(kSpeedoW / kBlurStep) + 3;      // 6
+constexpr int kSpeedoBlurH      = (int)(kSpeedoH / kBlurStep) + 3;      // 4
 
 static_assert(kQgpsBlurW * kQgpsBlurH <= kBlurW * kBlurH, "qgps blur fits shared g_panelBlur");
-static_assert(kCapBlurW * kCapBlurH <= kBlurW * kBlurH, "cap blur fits shared g_panelBlur");
 
 // Sentinel pixels placed across top, middle & bottom of panel, and top & bottom of toast, speedo & qgps
 // so we detect when the GPU has completely finished sweeping the region (0/N matches = clean, N/N = intact).
@@ -135,9 +128,8 @@ inline const uint32_t kToastSentX[4]  = { 160, 520, 160, 520 };
 inline const uint32_t kToastSentY[4]  = { 6, 6, kToastH - 6, kToastH - 6 };
 inline const uint32_t kSpeedoSentX[4] = { 60, 188, 60, 188 };
 inline const uint32_t kSpeedoSentY[4] = { 6, 6, kSpeedoH - 6, kSpeedoH - 6 };
-inline const uint32_t kQgpsSentX[4]   = { 120, 484, 120, 484 };
-inline const uint32_t kQgpsSentY[4]   = { 6, 6, kQgpsCardH - 6, kQgpsCardH - 6 };
-inline const uint32_t kCapSentY[4]    = { 6, 6, kCapH - 6, kCapH - 6 };
+inline const uint32_t kQgpsSentX[4]   = { 140, 664, 140, 664 };
+inline const uint32_t kQgpsSentTopY   = 8;
 
 enum FontKind {
 	FONT_MAIN  = 0,
@@ -257,8 +249,7 @@ extern BlurState<kToastBlurW * kToastBlurH>   g_toastBlur;
 extern BlurState<kSpeedoBlurW * kSpeedoBlurH> g_speedoBlur;
 
 extern uint32_t g_tileOffs[kMaxBlockCount];
-extern uint32_t g_qgpsTileOffs[kQgpsBlocks];
-extern uint32_t g_capTileOffs[kCapBlocks];
+extern uint32_t g_qgpsTileOffs[kQgpsMaxBlocks];
 extern uint32_t g_toastTileOffs[kToastBlocks];
 extern uint32_t g_toastStackedTileOffs[kToastBlocks];
 extern uint32_t g_speedoTileOffs[kSpeedoBlocks];
@@ -272,6 +263,7 @@ extern bool     g_qgpsClosing;
 extern uint64_t g_qgpsOpenStartMs;
 extern uint64_t g_qgpsCloseStartMs;
 extern uint32_t g_qgpsSentPx[2];
+extern uint32_t g_qgpsSentBotY[2];
 extern uint64_t g_qgpsFadeSeq[2];
 
 extern uint8_t g_cornerCov[kCornerR * kCornerR];
@@ -415,12 +407,10 @@ inline uint32_t MakeSentinelFb(uint32_t tag6)
 // BlurEngine.cpp
 bool CaptureSmoothBg(uint64_t buffer, uint64_t nowMs, uint32_t cardH);
 bool CaptureQuickGpsBg(uint64_t buffer, uint64_t nowMs);
-bool CaptureCapBg(uint64_t buffer, uint64_t nowMs);
 bool CaptureToastBg(uint64_t buffer, uint64_t nowMs, uint32_t toastY);
 bool CaptureSpeedoBg(uint64_t buffer, uint64_t nowMs);
 int  CountPanelSentinels(uint64_t buffer, uint32_t expect, uint32_t botY);
-int  CountQuickGpsSentinels(uint64_t buffer, uint32_t expect);
-int  CountCapSentinels(uint64_t buffer, uint32_t expect);
+int  CountQuickGpsSentinels(uint64_t buffer, uint32_t expect, uint32_t botY);
 int  CountToastSentinels(uint64_t buffer, uint32_t expect, uint32_t toastY);
 int  CountSpeedoSentinels(uint64_t buffer, uint32_t expect);
 
@@ -466,9 +456,10 @@ bool DrawPanel(uint64_t buffer, int bufIdx, bool allowBlur, uint64_t nowMs, uint
 
 // QuickGpsRenderer.cpp
 void InvalidateQuickGpsCache();
-void PrepareQuickGpsCache(bool isCap);
+void PrepareQuickGpsCache();
 uint32_t QuickGpsCacheRev();
-bool DrawQuickGps(uint64_t buffer, int bufIdx, bool isCap, bool allowBlur, uint64_t nowMs, uint64_t fseq, bool isFrontBuf);
+uint32_t QuickGpsCacheCardH();
+bool DrawQuickGps(uint64_t buffer, int bufIdx, bool allowBlur, uint64_t nowMs, uint64_t fseq, bool isFrontBuf);
 
 // HudRenderer.cpp
 void PrepareToastCache();

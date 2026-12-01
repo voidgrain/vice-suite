@@ -408,15 +408,4 @@ void SetCloseOnSpawn(bool on)
 	Save();
 }
 
-bool GetQuickGpsCap() { return (s_data.qgpsFlags & 3u) != 1u; }
-
-void SetQuickGpsCap(bool on)
-{
-	uint8_t enc = on ? 2u : 1u;
-	uint8_t next = (uint8_t)((s_data.qgpsFlags & ~3u) | enc);
-	if (s_data.qgpsFlags == next) return;
-	s_data.qgpsFlags = next;
-	Save();
-}
-
 }

@@ -130,10 +130,10 @@ Status GetStatus();
 
 // Quick GPS navigation types & API
 enum NavGroup : uint8_t {
-	NAV_GRP_STORY    = 0,
-	NAV_GRP_SERVICES = 1,
-	NAV_GRP_SHOPS    = 2,
-	NAV_GRP_TRANSIT  = 3,
+	NAV_GRP_ALL      = 0,
+	NAV_GRP_STORY    = 1,
+	NAV_GRP_SERVICES = 2,
+	NAV_GRP_SHOPS    = 3,
 	NAV_GRP_SAVED    = 4,
 	NAV_GRP_COUNT    = 5
 };
@@ -143,13 +143,13 @@ enum NavCat : uint8_t {
 	NAV_CAT_MODSHOP   = 1,
 	NAV_CAT_SAFEHOUSE = 2,
 	NAV_CAT_AMMU      = 3,
-	NAV_CAT_STORE     = 4,
-	NAV_CAT_VEHICLE   = 5,
+	NAV_CAT_VEHICLE   = 4,
+	NAV_CAT_GAS       = 5,
 	NAV_CAT_CLOTHING  = 6,
-	NAV_CAT_GAS       = 7,
+	NAV_CAT_STORE     = 7,
 	NAV_CAT_BARBER    = 8,
-	NAV_CAT_HOSPITAL  = 9,
-	NAV_CAT_CLUB      = 10,
+	NAV_CAT_CLUB      = 9,
+	NAV_CAT_HOSPITAL  = 10,
 	NAV_CAT_RACE      = 11,
 	NAV_CAT_HELIPAD   = 12,
 	NAV_CAT_MARINA    = 13,
@@ -164,8 +164,6 @@ struct NavSpot {
 	char place[32];
 	float x, y, z;
 	float distM;
-	int16_t relDeg;    // -180..+180 relative to player's live nose heading
-	uint16_t etaSec;
 	uint8_t cat;
 	bool valid;
 };
@@ -180,36 +178,20 @@ struct NavCatState {
 	NavSpot spots[kNavMaxSpotsPerCat];
 };
 
-struct ActiveRoute {
-	bool active;
-	bool nativeLinked;
-	uint8_t cat;
-	uint8_t icon;
-	uint8_t accentRgb[3];
-	char name[40];
-	char place[32];
-	float x, y, z;
-	float startDistM;
-	float curDistM;
-	int16_t relDeg;
-	uint16_t etaSec;
-};
-
 struct NavSnapshot {
-	float headingDeg;
 	int catCount;
 	NavCatState cats[NAV_CAT_COUNT];
-	ActiveRoute route;
 	bool nativeBlipsReady;
 	bool nativeWaypointReady;
+	bool nativeWaypointActive;
 	uint32_t rev;
 };
 
 const char* NavGroupName(uint8_t group);
+void SetNavActive(bool active);
 void QueueWaypoint(float x, float y, float z, uint8_t cat, uint8_t icon,
 	const uint8_t accentRgb[3], const char* name, const char* place);
 void QueueClearWaypoint();
 void GetNavSnapshot(NavSnapshot* out);
-bool PollArrivalEvent(char* outName, int outCap);
 
 }

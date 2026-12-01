@@ -38,7 +38,6 @@ struct State {
 	bool noMotionBlur;
 	bool closeFix;
 	bool autoRestore;
-	bool quickGpsCap;
 
 	int wanted;
 	int hour;

@@ -4,59 +4,36 @@
 
 namespace QuickGps {
 
-struct SlotView {
+constexpr int kMaxRows = 16;
+constexpr int kMaxVis  = 5;
+
+struct RowView {
 	bool present;
-	bool isCenter;
-	bool isFar;
-	bool hasActiveRoute;
+	bool selected;
 	uint8_t cat;
-	uint8_t group;
 	uint8_t icon;
 	uint8_t accentRgb[3];
-	char label[20];
-	char name[40];
-	char place[32];
-	char distStr[16];
-	char shortDist[12];
-	char etaStr[12];
+	char title[28];      // Primary 44px label ("Mod Shop", "Ammu-Nation", or "Saved Slot 1")
+	char subtitle[44];   // Secondary 36px real place name ("Mitchel Auto Center", "Guns Aplenty!")
+	char distStr[16];    // Right-aligned 44px distance ("304 m", "1.2 km")
 	int spotIdx;
 	int spotCount;
-	int16_t relDeg;
-};
-
-struct CompassDot {
-	int16_t relDeg;
-	uint8_t rgb[3];
-	bool selected;
 };
 
 struct View {
 	bool open;
-	bool showCap;
-	bool nativeBlipsReady;
-	bool nativeWaypointReady;
-	bool routeActive;
+	bool nativeWaypointActive;
 	int opacity;
 
-	float headingDeg;
-	int catCount;
-	int selCat;
-	uint8_t selGroup;
+	uint8_t activeGroup; // Engine::NavGroup (0=ALL, 1=STORY, 2=SERVICES, 3=SHOPS, 4=SAVED)
+	int rowCount;
+	int selRow;          // 0..rowCount-1
+	int scroll;          // top visible row index (0..max(0, rowCount - kMaxVis))
+
 	char contextTag[16];
 	uint8_t contextRgb[3];
-	int16_t lockRelDeg;
-	int8_t lastSlideDir;
-	uint32_t slideSeq;
 
-	SlotView slots[5]; // 0=-2(farL), 1=-1(L), 2=0(Center Lens), 3=+1(R), 4=+2(farR)
-
-	int dotCount;
-	CompassDot dots[Engine::NAV_CAT_COUNT];
-
-	Engine::ActiveRoute route;
-	char routeDistStr[16];
-	char routeEtaStr[12];
-	uint8_t routeProg255;
+	RowView rows[kMaxRows];
 
 	uint32_t rev;
 };
@@ -64,7 +41,6 @@ struct View {
 void Tick();
 bool IsOpen();
 void Close(uint32_t releaseMask = 0);
-void FormatDist(float distM, char* out, int cap, bool compact);
-void FormatEta(uint16_t etaSec, char* out, int cap);
+void FormatDist(float distM, char* out, int cap);
 
 } // namespace QuickGps

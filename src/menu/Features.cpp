@@ -13,7 +13,7 @@ namespace Detail {
 	State g_st = {
 		false, false, false, false, false, false, false, false, false, false,
 		false, false, false, false, false, true,  false, false, false, false, false,
-		false, false, false, false, false, true,  true,
+		false, false, false, false, false, true,
 		0, 12, 1, 0, 45, 0, 80, 100, 0, 0, 0, 0, 0,
 		{}, 0
 	};
@@ -226,7 +226,6 @@ void Init()
 	g_st.speedoMode   = PinStore::GetSpeedoMode();
 	g_st.autoRestore  = PinStore::GetAutoRestore();
 	g_st.closeOnSpawn = PinStore::GetCloseOnSpawn();
-	g_st.quickGpsCap  = PinStore::GetQuickGpsCap();
 	g_st.panelOpacity = PinStore::GetOpacity();
 	g_st.soundVol     = PinStore::GetSoundVol();
 	Engine::SetBoostSpeed(g_st.boostSpeed);
