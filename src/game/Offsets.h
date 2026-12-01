@@ -107,6 +107,7 @@ const uint64_t BlipPool             = 0xE769488;  // fwPool<CBlip>*
 const uint64_t BlipManager          = 0xE76F508;  // CBlipManager* (map visibility bitmask at +0xA98)
 const uint64_t TextBaseIdx          = 0xE76B208;  // u32 base slot index offset
 const uint64_t TextGenBits          = 0xE76B20C;  // u32 generation bits (& 0x3F << 22)
+const uint64_t TextLangBucketCap    = 0xE76B2F0;  // u32 allocated capacity of language bucket table
 const uint64_t TextLangBuckets      = 0xE76B2F8;  // void** active language bucket table
 const uint64_t TextLangCount        = 0xE76B314;  // u32 active mounted language group count
 const uint64_t TextLangHandles      = 0xE76B318;  // u64* active mounted language handles

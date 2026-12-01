@@ -173,10 +173,13 @@ namespace {
 		uint32_t langCount = *(const volatile uint32_t*)(base + Offsets::TextLangCount);
 		if (langCount == 0 || langCount > 128u) return 0;
 
+		uint32_t bktCap = *(const volatile uint32_t*)(base + Offsets::TextLangBucketCap);
+		if (bktCap == 0 || bktCap > 16384u) return 0;
+
 		uint64_t langHandlesPtr = *(const volatile uint64_t*)(base + Offsets::TextLangHandles);
 		uint64_t langBucketsPtr = *(const volatile uint64_t*)(base + Offsets::TextLangBuckets);
 		if (!vma.Readable(langHandlesPtr, (uint64_t)langCount * 8ull)) return 0;
-		if (!vma.Readable(langBucketsPtr, 64ull * 8ull)) return 0;
+		if (langBucketsPtr < 0x100000ull) return 0;
 
 		uint32_t baseIdx = *(const volatile uint32_t*)(base + Offsets::TextBaseIdx);
 		uint32_t genBits = (*(const volatile uint32_t*)(base + Offsets::TextGenBits) & 0x3Fu) << 22;
@@ -185,10 +188,10 @@ namespace {
 		const uint64_t* langBuckets = (const uint64_t*)langBucketsPtr;
 
 		int n = 0;
-		// Walk reverse order matching 0x1F6B572 (most recently used language groups first)
+		// Walk reverse order matching 0x1F6B572 (most recently used language groups first, e.g. main English slot)
 		for (int g = (int)langCount - 1; g >= 0 && n < maxSlots; g--) {
 			uint32_t bktIdx = (uint32_t)(langHandles[g] >> 32);
-			if (bktIdx >= 256u) continue;
+			if (bktIdx >= bktCap) continue;
 			if (!vma.Readable(langBucketsPtr + (uint64_t)bktIdx * 8ull, 8)) continue;
 			uint64_t bktPtr = langBuckets[bktIdx];
 			if (!vma.Readable(bktPtr, 16)) continue;
@@ -453,8 +456,8 @@ namespace {
 
 		// Hold GTA VI's recursive TextStoreLock while reading live mounted GXT2 tables — zero streaming race!
 		AcquireTextLock();
-		uint32_t gxtSlots[128];
-		int nSlots = CollectActiveGxtSlotsLocked(gxtSlots, 128, vma);
+		uint32_t gxtSlots[160];
+		int nSlots = CollectActiveGxtSlotsLocked(gxtSlots, 160, vma);
 		if (outSlotCount) *outSlotCount = nSlots;
 
 		// Pass 1: Detect active protagonist (1=Jason, 2=Lucia) from the live white player blip
@@ -475,6 +478,12 @@ namespace {
 			if (col == 0xFFF9F9F9u || d < bestProtagDist) {
 				uint32_t gxtHash = *(const uint32_t*)(blip + 0xC8);
 				const char* nm = LookupGxtStringLocked(gxtSlots, nSlots, gxtHash);
+				if (!nm) {
+					uint64_t sp = *(const uint64_t*)(blip + 0xE0);
+					if (sp >= 0x100000ull && vma.Readable(sp, 0x48)) {
+						nm = LookupGxtStringLocked(gxtSlots, nSlots, *(const uint32_t*)(sp + 0x40));
+					}
+				}
 				if (nm) {
 					if (ContainsCI(nm, "Jason")) { activeProtag = 1; bestProtagDist = d; if (col == 0xFFF9F9F9u) break; }
 					else if (ContainsCI(nm, "Lucia")) { activeProtag = 2; bestProtagDist = d; if (col == 0xFFF9F9F9u) break; }
