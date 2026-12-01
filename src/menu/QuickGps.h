@@ -41,6 +41,6 @@ struct View {
 void Tick();
 bool IsOpen();
 void Close(uint32_t releaseMask = 0);
-void FormatDist(float distM, char* out, int cap);
+void FormatDist(float distM, bool useMetric, char* out, int cap);
 
 } // namespace QuickGps

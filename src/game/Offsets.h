@@ -110,6 +110,7 @@ const uint64_t WaypointMgr          = 0xAFAB588;  // CWaypointMgr* (active CBlip
 const uint64_t MapScriptFlag        = 0xAF08870;  // u8 dirty flag set by map/waypoint ops
 const uint64_t SetNewWaypoint       = 0x528F9E0;  // void(void* wpMgr, const void* opts, __m128 xy, float z)
 const uint64_t ClearWaypoint        = 0x524D6E0;  // void(void* wpMgr, int slot0, int a2, int a3)
+const uint64_t MeasurementSystem    = 0xE6B68C4;  // u32 (0 = Imperial mi/ft, 1 = Metric km/m; read by 0x8BCC160)
 
 // verified .text patch & cave RVAs (01.002.001)
 const uint64_t PatchVignette1       = 0xA722AF;

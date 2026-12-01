@@ -170,7 +170,7 @@ namespace {
 					r.spotIdx = spIdx;
 					r.spotCount = cat.spotCount;
 				}
-				FormatDist(sp.distM, r.distStr, (int)sizeof(r.distStr));
+				FormatDist(sp.distM, nav.useMetric, r.distStr, (int)sizeof(r.distStr));
 			}
 
 			if (count > 0) {
@@ -195,17 +195,32 @@ namespace {
 	}
 }
 
-void FormatDist(float distM, char* out, int cap)
+void FormatDist(float distM, bool useMetric, char* out, int cap)
 {
 	if (!out || cap <= 0) return;
 	if (distM < 0.0f) distM = 0.0f;
-	if (distM >= 1000.0f) {
-		int tenths = (int)(distM / 100.0f + 0.5f);
-		if (tenths >= 100) snprintf(out, (size_t)cap, "%d km", tenths / 10);
-		else snprintf(out, (size_t)cap, "%d.%d km", tenths / 10, tenths % 10);
+	if (useMetric) {
+		// Exact Rockstar thresholds from 0x8BCC160: > 1.00 km -> "%.2f km", else "%d m"
+		if (distM > 1000.0f) {
+			int hundredths = (int)(distM * 0.1f + 0.5f);
+			if (hundredths >= 10000) snprintf(out, (size_t)cap, "%d km", hundredths / 100);
+			else if (hundredths >= 1000) snprintf(out, (size_t)cap, "%d.%d km", hundredths / 100, (hundredths % 100) / 10);
+			else snprintf(out, (size_t)cap, "%d.%02d km", hundredths / 100, hundredths % 100);
+		} else {
+			snprintf(out, (size_t)cap, "%d m", (int)(distM + 0.5f));
+		}
 	} else {
-		int m = (int)(distM + 0.5f);
-		snprintf(out, (size_t)cap, "%d m", m);
+		// Exact Rockstar thresholds from 0x8BCC160: > 0.10 mi -> "%.2f mi", else "%d ft"
+		float mi = distM * 0.0006213712f;
+		if (mi > 0.10f) {
+			int hundredths = (int)(mi * 100.0f + 0.5f);
+			if (hundredths >= 10000) snprintf(out, (size_t)cap, "%d mi", hundredths / 100);
+			else if (hundredths >= 1000) snprintf(out, (size_t)cap, "%d.%d mi", hundredths / 100, (hundredths % 100) / 10);
+			else snprintf(out, (size_t)cap, "%d.%02d mi", hundredths / 100, hundredths % 100);
+		} else {
+			int ft = (int)(distM * 3.28084f + 0.5f);
+			snprintf(out, (size_t)cap, "%d ft", ft);
+		}
 	}
 }
 
@@ -335,7 +350,7 @@ void Tick()
 			Sound::Play(Sound::ACTIVATE);
 			char sub[56];
 			char dStr[16];
-			FormatDist(sp.distM, dStr, (int)sizeof(dStr));
+			FormatDist(sp.distM, nav.useMetric, dStr, (int)sizeof(dStr));
 			snprintf(sub, sizeof(sub), "%s - %s", sp.name, dStr);
 			Overlay::ShowToast("GPS Route Set", sub, cat.icon);
 			Close(SCE_PAD_BUTTON_CROSS);

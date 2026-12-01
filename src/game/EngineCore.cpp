@@ -332,10 +332,8 @@ namespace Detail {
 
 	float FastSqrt(float x)
 	{
-		if (x <= 0.0001f) return 0.0f;
-		float g = x * 0.5f;
-		for (int i = 0; i < 6; i++) g = 0.5f * (g + x / g);
-		return g;
+		if (x <= 0.0f) return 0.0f;
+		return _mm_cvtss_f32(_mm_sqrt_ss(_mm_set_ss(x)));
 	}
 
 	bool Readable(uint64_t addr, uint64_t len)

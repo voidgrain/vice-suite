@@ -184,6 +184,7 @@ struct NavSnapshot {
 	bool nativeBlipsReady;
 	bool nativeWaypointReady;
 	bool nativeWaypointActive;
+	bool useMetric;
 	uint32_t rev;
 };
 

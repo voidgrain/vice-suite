@@ -734,6 +734,8 @@ void TickNav(uint8_t* ped, uint8_t* veh, uint64_t now)
 	dst.nativeBlipsReady = (Offsets::BlipPool != 0 && nativeBlips > 0);
 	dst.nativeWaypointReady = (Offsets::SetNewWaypoint != 0 && Offsets::WaypointMgr != 0);
 	dst.nativeWaypointActive = NativeWaypointIsActive();
+	dst.useMetric = (Offsets::MeasurementSystem != 0) &&
+		(*(const volatile uint32_t*)(Detail::g_base + Offsets::MeasurementSystem) == 1u);
 	int outCnt = 0;
 	for (int i = 0; i < NAV_CAT_COUNT; i++) {
 		if (tmpCats[i].spotCount > 0) {
