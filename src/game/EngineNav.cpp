@@ -13,6 +13,7 @@ namespace Engine {
 namespace {
 	typedef void (*SetWaypointFn_t)(void* wpMgr, const void* opts, __m128 xy, float z);
 	typedef void (*ClearWaypointFn_t)(void* wpMgr, int slot0, int a2, int a3);
+	typedef void* (*TextLookupSlotFn_t)(uint32_t slot, uint32_t gxtHash);
 
 	struct CatMeta {
 		uint8_t cat;
@@ -49,26 +50,18 @@ namespace {
 		char name[40];
 	};
 
-	// Persistent VMA cache that handles both committed flexible heap and PS5 direct/aux streaming memory
-	// (0x804..0x806 where isDirectMemory/isMapped is set instead of isCommitted). Keeps syscalls near zero.
+	// Stack-local VMA cache per scan (never persists stale mappings across frames!)
 	struct VmaRange {
 		uint64_t start;
 		uint64_t end;
 	};
 
-	struct VmaCache {
-		static constexpr int kCap = 64;
+	struct LocalVmaCache {
+		static constexpr int kCap = 32;
 		VmaRange ranges[kCap];
 		int count;
 
-		void Reset() { count = 0; }
-
-		// PS5 maps GTA VI's GXT2 (aux) direct streaming memory at 0x80000000000..0x8FFFFFFFFFF,
-		// which is CPU-readable RW memory (used directly by 0x8BE9B30) but rejected by sceKernelVirtualQuery.
-		static bool IsAuxDirect(uint64_t addr, uint64_t len)
-		{
-			return addr >= 0x80000000000ull && addr + len > addr && addr + len <= 0x90000000000ull;
-		}
+		LocalVmaCache() : count(0) {}
 
 		bool Readable(uint64_t addr, uint64_t len)
 		{
@@ -83,24 +76,10 @@ namespace {
 			uint64_t s = (uint64_t)info.start;
 			uint64_t e = (uint64_t)info.end;
 			if (s > addr || e < addr + len) return false;
-			if (count < kCap) {
-				ranges[count++] = { s, e };
-			} else {
-				ranges[(int)((addr >> 16) % (uint64_t)kCap)] = { s, e };
-			}
+			if (count < kCap) ranges[count++] = { s, e };
+			else ranges[(int)((addr >> 16) % (uint64_t)kCap)] = { s, e };
 			return true;
 		}
-
-		bool ReadableOrAux(uint64_t addr, uint64_t len)
-		{
-			if (IsAuxDirect(addr, len)) return true;
-			return Readable(addr, len);
-		}
-	};
-
-	struct GxtTable {
-		uint32_t nbuckets;
-		uint64_t buckets;
 	};
 
 	// Double-buffered lock-free snapshot (game thread writes back, UI reads front)
@@ -111,15 +90,16 @@ namespace {
 	uint32_t s_navRev = 0;
 
 	PendingWaypoint s_pendingWp = {};
-
-	VmaCache s_vma = {};
-	GxtTable s_gxtTables[64] = {};
-	int s_gxtTableCount = 0;
-	uint64_t s_cachedGxtArrPtr = 0;
-	uint64_t s_cachedBlipArrPtr = 0;
-	uint64_t s_lastGxtRefreshMs = 0;
-	uint64_t s_lastScanMs = 0;
 	bool s_loggedNativeScan = false;
+
+	inline void AcquireTextLock()
+	{
+		Detail::Fn<Detail::LockFn_t>(Offsets::PhysicsLock)((void*)(Detail::g_base + Offsets::TextStoreLock));
+	}
+	inline void ReleaseTextLock()
+	{
+		Detail::Fn<Detail::LockFn_t>(Offsets::PhysicsUnlock)((void*)(Detail::g_base + Offsets::TextStoreLock));
+	}
 
 	bool ContainsCI(const char* hay, const char* needle)
 	{
@@ -140,7 +120,7 @@ namespace {
 		return false;
 	}
 
-	// Sanitize GXT2 UTF-8 text into clean printable ASCII (strips ~tags~ and converts smart punctuation)
+	// Sanitize GXT2 UTF-8 text into clean printable ASCII (strips ~tags~ and smart punctuation)
 	void SanitizeGxtText(const char* src, char* dst, int dstCap)
 	{
 		if (!dst || dstCap <= 0) return;
@@ -185,106 +165,89 @@ namespace {
 		dst[o] = 0;
 	}
 
-	// Collect loaded GXT2 Swiss-tables (sorted largest first so main English table hits on probe #1)
-	void RefreshGxtTables(uint64_t now)
+	// Collect ONLY currently-mounted live GXT2 slot handles using GTA VI's own active language list
+	// (mirrors 0x1839E80 & 0x1F6B572; MUST be called while holding TextStoreLock 0xE76B330!)
+	int CollectActiveGxtSlotsLocked(uint32_t* outSlots, int maxSlots, LocalVmaCache& vma)
 	{
-		if (Offsets::TextStoreArr == 0) { s_gxtTableCount = 0; return; }
 		uint64_t base = Detail::g_base;
-		uint64_t arrPtr = *(const volatile uint64_t*)(base + Offsets::TextStoreArr);
-		uint32_t stride = *(const volatile uint32_t*)(base + Offsets::TextStoreArr + 0x08);
-		uint32_t cap    = *(const volatile uint32_t*)(base + Offsets::TextStoreArr + 0x0C);
-		uint64_t bmpPtr = *(const volatile uint64_t*)(base + Offsets::TextStoreArr + 0x20);
-		if (stride < 8 || stride > 64 || cap == 0 || cap > 8192) return;
+		uint32_t langCount = *(const volatile uint32_t*)(base + Offsets::TextLangCount);
+		if (langCount == 0 || langCount > 128u) return 0;
 
-		// Reuse cached table list for 30s if the store backing array hasn't moved
-		if (s_gxtTableCount > 0 && arrPtr == s_cachedGxtArrPtr && (now - s_lastGxtRefreshMs) < 30000u) {
-			return;
-		}
-		if (arrPtr != s_cachedGxtArrPtr) {
-			s_vma.Reset();
-			s_cachedGxtArrPtr = arrPtr;
-		}
-		if (!s_vma.Readable(arrPtr, (uint64_t)cap * stride)) return;
-		if (!s_vma.Readable(bmpPtr, (cap + 7u) / 8u)) return;
+		uint64_t langHandlesPtr = *(const volatile uint64_t*)(base + Offsets::TextLangHandles);
+		uint64_t langBucketsPtr = *(const volatile uint64_t*)(base + Offsets::TextLangBuckets);
+		if (!vma.Readable(langHandlesPtr, (uint64_t)langCount * 8ull)) return 0;
+		if (!vma.Readable(langBucketsPtr, 64ull * 8ull)) return 0;
 
-		const uint8_t* bmp = (const uint8_t*)bmpPtr;
+		uint32_t baseIdx = *(const volatile uint32_t*)(base + Offsets::TextBaseIdx);
+		uint32_t genBits = (*(const volatile uint32_t*)(base + Offsets::TextGenBits) & 0x3Fu) << 22;
+
+		const uint64_t* langHandles = (const uint64_t*)langHandlesPtr;
+		const uint64_t* langBuckets = (const uint64_t*)langBucketsPtr;
+
 		int n = 0;
-		for (uint32_t i = 0; i < cap && n < 64; i++) {
-			if (!(bmp[i >> 3] & (1u << (i & 7)))) continue;
-			uint64_t p0 = *(const uint64_t*)(arrPtr + (uint64_t)i * stride);
-			if (p0 < 0x100000ull || !s_vma.Readable(p0, 8)) continue;
-			uint64_t p1 = *(const uint64_t*)p0;
-			if ((p1 & 7ull) != 0 || !s_vma.ReadableOrAux(p1, 16)) continue;
-			uint32_t nb = *(const uint32_t*)p1;
-			uint64_t bptr = *(const uint64_t*)(p1 + 8);
-			if (nb == 0 || nb > 65536u || (nb & (nb - 1u)) != 0) continue;
-			if ((bptr & 7ull) != 0 || !s_vma.ReadableOrAux(bptr, (uint64_t)nb * 0x110ull)) continue;
-			s_gxtTables[n++] = { nb, bptr };
-		}
-		// Insertion sort descending by nbuckets (largest tables probed first)
-		for (int i = 1; i < n; i++) {
-			GxtTable key = s_gxtTables[i];
-			int j = i - 1;
-			while (j >= 0 && s_gxtTables[j].nbuckets < key.nbuckets) {
-				s_gxtTables[j + 1] = s_gxtTables[j];
-				j--;
+		// Walk reverse order matching 0x1F6B572 (most recently used language groups first)
+		for (int g = (int)langCount - 1; g >= 0 && n < maxSlots; g--) {
+			uint32_t bktIdx = (uint32_t)(langHandles[g] >> 32);
+			if (bktIdx >= 256u) continue;
+			if (!vma.Readable(langBucketsPtr + (uint64_t)bktIdx * 8ull, 8)) continue;
+			uint64_t bktPtr = langBuckets[bktIdx];
+			if (!vma.Readable(bktPtr, 16)) continue;
+
+			uint32_t entCnt = *(const uint32_t*)(bktPtr + 4);
+			uint64_t entArr = *(const uint64_t*)(bktPtr + 8);
+			if (entCnt == 0 || entCnt > 256u || !vma.Readable(entArr, (uint64_t)entCnt * 8ull)) continue;
+
+			const uint32_t* ents = (const uint32_t*)entArr;
+			for (int k = (int)entCnt - 1; k >= 0 && n < maxSlots; k--) {
+				uint32_t raw = ents[k * 2 + 1];
+				if ((~raw & 0x0FFFFFFFu) == 0u) raw = 0x0FFFFFFFu;
+				uint32_t slot = ((raw - baseIdx) & 0x3FFFFFu) | genBits;
+				// Deduplicate
+				bool dup = false;
+				for (int j = 0; j < n; j++) {
+					if (outSlots[j] == slot) { dup = true; break; }
+				}
+				if (!dup) outSlots[n++] = slot;
 			}
-			s_gxtTables[j + 1] = key;
 		}
-		s_gxtTableCount = n;
-		s_lastGxtRefreshMs = now;
+		return n;
 	}
 
-	const char* LookupGxtString(uint32_t hash)
+	// Pure read-only lookup via GTA VI's native AVX2 TextLookupSlot (0x8BE9B30), called under TextStoreLock!
+	const char* LookupGxtStringLocked(const uint32_t* slots, int nSlots, uint32_t hash)
 	{
-		if (hash == 0 || s_gxtTableCount <= 0) return nullptr;
-		uint8_t h2 = (uint8_t)(hash & 0x7Fu);
-		for (int t = 0; t < s_gxtTableCount; t++) {
-			uint32_t nb = s_gxtTables[t].nbuckets;
-			uint32_t mask = nb - 1u;
-			uint64_t base = s_gxtTables[t].buckets;
-			uint32_t b = (hash >> 7) & mask;
-			for (uint32_t step = 0; step < nb; step++) {
-				const uint8_t* bucket = (const uint8_t*)(base + (uint64_t)b * 0x110ull);
-				bool hasEmpty = false;
-				for (int s = 0; s < 16; s++) {
-					uint8_t ctrl = bucket[s];
-					if (ctrl == h2) {
-						const uint8_t* ent = bucket + 16 + s * 16;
-						if (*(const uint32_t*)ent == hash) {
-							uint64_t eptr = *(const uint64_t*)(ent + 8);
-							if (!s_vma.ReadableOrAux(eptr, 16)) return nullptr;
-							uint64_t sptr = *(const uint64_t*)(eptr + 8);
-							if (!s_vma.ReadableOrAux(sptr, 2)) return nullptr;
-							return (const char*)sptr;
-						}
-					} else if (ctrl == 0x80u) {
-						hasEmpty = true;
-					}
-				}
-				if (hasEmpty) break;
-				b = (b + 1u) & mask;
+		if (hash == 0 || nSlots <= 0) return nullptr;
+		auto lookupFn = Detail::Fn<TextLookupSlotFn_t>(Offsets::TextLookupSlot);
+		for (int i = 0; i < nSlots; i++) {
+			void* eptr = lookupFn(slots[i], hash);
+			if (eptr) {
+				const char* s = *(const char* const*)((const uint8_t*)eptr + 8);
+				if (s) return s;
 			}
 		}
 		return nullptr;
 	}
 
-	// Classify a live GTA VI CBlip into a Quick GPS NavCat + fallback name
+	// Classify a live GTA VI CBlip into a Quick GPS NavCat + role label
 	bool ClassifyBlip(uint32_t stHash, uint32_t baseHash, uint32_t h110, uint32_t col,
-		float distM, const char* cleanName, uint8_t* outCat, const char** outDefaultPlace)
+		float distM, int activeProtag, const char* cleanName, uint8_t* outCat, const char** outDefaultPlace)
 	{
 		*outDefaultPlace = "Leonida";
 
-		// 1. Personal Vehicles (Jason's Vehicle / Lucia's Vehicle)
+		// 1. Personal Vehicles — filter out the OTHER protagonist's car!
 		if (stHash == 0x682549AAu || h110 == 0x4F71C8A6u) {
+			if (activeProtag == 1 && ContainsCI(cleanName, "Lucia")) return false;
+			if (activeProtag == 2 && ContainsCI(cleanName, "Jason")) return false;
 			*outCat = NAV_CAT_VEHICLE;
 			*outDefaultPlace = "Personal Ride";
 			return true;
 		}
 
-		// 2. Partner protagonist (skip if standing/riding right next to the player!)
+		// 2. Protagonist / Partner blip: never show your own white blip or partner standing next to you
 		if (stHash == 0xD2CB22A7u || h110 == 0xAC7F7B9Fu) {
-			if (distM < 35.0f) return false;
+			if (col == 0xFFF9F9F9u || distM < 45.0f) return false;
+			if (activeProtag == 1 && ContainsCI(cleanName, "Jason")) return false;
+			if (activeProtag == 2 && ContainsCI(cleanName, "Lucia")) return false;
 			*outCat = NAV_CAT_MISSION;
 			*outDefaultPlace = "Partner";
 			return true;
@@ -422,7 +385,6 @@ namespace {
 	void AddSpotToCat(NavCatState& cs, const char* name, const char* place,
 		float x, float y, float z, float dist, uint8_t prio = 0)
 	{
-		// Pack priority into sort key via effective distance (priority spots sort before lower-priority spots)
 		auto sortKey = [](const NavSpot& s) -> float {
 			return s.distM + (s.cat == NAV_CAT_MISSION && strcmp(s.place, "Criminal Compound") == 0 ? 50000.0f : 0.0f);
 		};
@@ -438,7 +400,7 @@ namespace {
 		sp.cat = cs.cat;
 		sp.valid = true;
 
-		// Insertion sort ascending by priority + distance (keeps closest real Story Missions at #1)
+		// Insertion sort ascending by priority + exact SSE Euclidean distance (closest first)
 		int pos = cs.spotCount;
 		if (pos >= kNavMaxSpotsPerCat) {
 			if (myKey >= sortKey(cs.spots[kNavMaxSpotsPerCat - 1])) return;
@@ -467,14 +429,15 @@ namespace {
 		}
 	}
 
-	int ScanNativeMiniMapBlips(NavCatState cats[NAV_CAT_COUNT], float px, float py, uint64_t now)
+	int ScanNativeMiniMapBlips(NavCatState cats[NAV_CAT_COUNT], float px, float py, LocalVmaCache& vma, int* outSlotCount)
 	{
+		if (outSlotCount) *outSlotCount = 0;
 		if (Offsets::BlipPool == 0 || Offsets::BlipManager == 0) return 0;
 		uint64_t base = Detail::g_base;
 
 		uint64_t poolPtr = *(const volatile uint64_t*)(base + Offsets::BlipPool);
 		uint64_t mgrPtr  = *(const volatile uint64_t*)(base + Offsets::BlipManager);
-		if (!s_vma.Readable(poolPtr, 0x30) || !s_vma.Readable(mgrPtr, 0xDF0)) return 0;
+		if (!vma.Readable(poolPtr, 0x30) || !vma.Readable(mgrPtr, 0xDF0)) return 0;
 
 		uint64_t arrPtr    = *(const uint64_t*)(poolPtr + 0x00);
 		uint32_t stride    = *(const uint32_t*)(poolPtr + 0x08);
@@ -482,19 +445,44 @@ namespace {
 		uint64_t flagsPtr  = *(const uint64_t*)(poolPtr + 0x20);
 		uint32_t activeMsk = *(const uint32_t*)(poolPtr + 0x28);
 		if (stride < 0x150u || stride > 0x400u || cap == 0 || cap > 4096u) return 0;
-		if (arrPtr != s_cachedBlipArrPtr) {
-			s_vma.Reset();
-			s_cachedBlipArrPtr = arrPtr;
-			s_gxtTableCount = 0;
-		}
-		if (!s_vma.Readable(arrPtr, (uint64_t)cap * stride)) return 0;
-		if (!s_vma.Readable(flagsPtr, (uint64_t)cap * 4ull)) return 0;
-
-		RefreshGxtTables(now);
+		if (!vma.Readable(arrPtr, (uint64_t)cap * stride)) return 0;
+		if (!vma.Readable(flagsPtr, (uint64_t)cap * 4ull)) return 0;
 
 		const uint32_t* poolFlags = (const uint32_t*)flagsPtr;
-		const uint32_t* visBits   = (const uint32_t*)(mgrPtr + 0xA98); // Layer L2: active visible world map blips
+		const uint32_t* visBits   = (const uint32_t*)(mgrPtr + 0xA98);
 
+		// Hold GTA VI's recursive TextStoreLock while reading live mounted GXT2 tables — zero streaming race!
+		AcquireTextLock();
+		uint32_t gxtSlots[128];
+		int nSlots = CollectActiveGxtSlotsLocked(gxtSlots, 128, vma);
+		if (outSlotCount) *outSlotCount = nSlots;
+
+		// Pass 1: Detect active protagonist (1=Jason, 2=Lucia) from the live white player blip
+		int activeProtag = 0;
+		float bestProtagDist = 120.0f;
+		for (uint32_t i = 0; i < cap; i++) {
+			if (!(visBits[i >> 5] & (1u << (i & 31)))) continue;
+			if ((~poolFlags[i] & activeMsk) != 0) continue;
+			const uint8_t* blip = (const uint8_t*)(arrPtr + (uint64_t)i * stride);
+			if (blip[0x14A] != 0) continue;
+			uint32_t stHash = *(const uint32_t*)(blip + 0x100);
+			uint32_t h110   = *(const uint32_t*)(blip + 0x110);
+			if (stHash != 0xD2CB22A7u && h110 != 0xAC7F7B9Fu) continue;
+			float bx = *(const float*)(blip + 0xD0);
+			float by = *(const float*)(blip + 0xD4);
+			float d = Detail::FastSqrt((bx - px) * (bx - px) + (by - py) * (by - py));
+			uint32_t col = *(const uint32_t*)(blip + 0xF0);
+			if (col == 0xFFF9F9F9u || d < bestProtagDist) {
+				uint32_t gxtHash = *(const uint32_t*)(blip + 0xC8);
+				const char* nm = LookupGxtStringLocked(gxtSlots, nSlots, gxtHash);
+				if (nm) {
+					if (ContainsCI(nm, "Jason")) { activeProtag = 1; bestProtagDist = d; if (col == 0xFFF9F9F9u) break; }
+					else if (ContainsCI(nm, "Lucia")) { activeProtag = 2; bestProtagDist = d; if (col == 0xFFF9F9F9u) break; }
+				}
+			}
+		}
+
+		// Pass 2: Classify all active visible world-map blips and copy localized names while locked
 		int added = 0;
 		for (uint32_t i = 0; i < cap; i++) {
 			if (!(visBits[i >> 5] & (1u << (i & 31)))) continue;
@@ -521,20 +509,19 @@ namespace {
 			uint32_t baseHash = 0;
 			uint32_t styleGxtHash = 0;
 			uint64_t stylePtr = *(const uint64_t*)(blip + 0xE0);
-			if (stylePtr >= 0x100000ull && s_vma.Readable(stylePtr, 0x60)) {
+			if (stylePtr >= 0x100000ull && vma.Readable(stylePtr, 0x60)) {
 				styleGxtHash = *(const uint32_t*)(stylePtr + 0x40);
 				baseHash     = *(const uint32_t*)(stylePtr + 0x54);
 			}
 
-			// Resolve blip label: custom char* (+0xC0), live GXT2 hash (+0xC8), or style GXT2 fallback (+0x40)
 			const char* rawName = nullptr;
 			uint64_t customStr = *(const uint64_t*)(blip + 0xC0);
-			if (customStr >= 0x100000ull && s_vma.Readable(customStr, 2)) {
+			if (customStr >= 0x100000ull && vma.Readable(customStr, 2)) {
 				rawName = (const char*)customStr;
 			} else {
 				uint32_t gxtHash = *(const uint32_t*)(blip + 0xC8);
-				if (gxtHash != 0) rawName = LookupGxtString(gxtHash);
-				if (!rawName && styleGxtHash != 0) rawName = LookupGxtString(styleGxtHash);
+				if (gxtHash != 0) rawName = LookupGxtStringLocked(gxtSlots, nSlots, gxtHash);
+				if (!rawName && styleGxtHash != 0) rawName = LookupGxtStringLocked(gxtSlots, nSlots, styleGxtHash);
 			}
 
 			char clean[64];
@@ -546,10 +533,9 @@ namespace {
 
 			uint8_t cat = NAV_CAT_COUNT;
 			const char* defaultPlace = "Leonida";
-			if (!ClassifyBlip(stHash, baseHash, h110, col, dist, displayClean, &cat, &defaultPlace)) continue;
+			if (!ClassifyBlip(stHash, baseHash, h110, col, dist, activeProtag, displayClean, &cat, &defaultPlace)) continue;
 			if (cat >= NAV_CAT_COUNT) continue;
 
-			// Keep full clean name ("Twist Wrist, Smash, Grab", "Mitchel Auto Center", "Guns Aplenty!")
 			char nameBuf[40];
 			char placeBuf[32];
 			if (displayClean[0]) {
@@ -564,14 +550,15 @@ namespace {
 			AddSpotToCat(cats[cat], nameBuf, placeBuf, bx, by, bz, dist, prio);
 			added++;
 		}
+		ReleaseTextLock();
 		return added;
 	}
 
-	bool NativeWaypointIsActive()
+	bool NativeWaypointIsActive(LocalVmaCache& vma)
 	{
 		if (Offsets::WaypointMgr == 0) return false;
 		uint64_t wpMgr = *(const volatile uint64_t*)(Detail::g_base + Offsets::WaypointMgr);
-		if (!s_vma.Readable(wpMgr, 0x30)) return false;
+		if (!vma.Readable(wpMgr, 0x30)) return false;
 		uint64_t blip = *(const volatile uint64_t*)(wpMgr + 0x08);
 		uint8_t pending = *(const volatile uint8_t*)(wpMgr + 0x2E);
 		return (blip != 0) || (pending != 0);
@@ -626,7 +613,7 @@ void ApplyQueuedWaypoint(uint8_t* ped, uint8_t* veh)
 
 	if (Offsets::SetNewWaypoint != 0 && Offsets::WaypointMgr != 0) {
 		void* wpMgr = *(void* volatile*)(g_base + Offsets::WaypointMgr);
-		if (wpMgr && s_vma.Readable((uint64_t)wpMgr, 0x40)) {
+		if (wpMgr && Readable((uint64_t)wpMgr, 0x40)) {
 			PhysLock();
 			if (Offsets::MapScriptFlag != 0) {
 				*(volatile uint8_t*)(g_base + Offsets::MapScriptFlag) = 1;
@@ -646,7 +633,7 @@ void ApplyClearWaypoint()
 {
 	if (Offsets::ClearWaypoint != 0 && Offsets::WaypointMgr != 0) {
 		void* wpMgr = *(void* volatile*)(g_base + Offsets::WaypointMgr);
-		if (wpMgr && s_vma.Readable((uint64_t)wpMgr, 0x40)) {
+		if (wpMgr && Readable((uint64_t)wpMgr, 0x40)) {
 			PhysLock();
 			if (Offsets::MapScriptFlag != 0) {
 				*(volatile uint8_t*)(g_base + Offsets::MapScriptFlag) = 1;
@@ -661,14 +648,14 @@ void ApplyClearWaypoint()
 
 void TickNav(uint8_t* ped, uint8_t* veh, uint64_t now)
 {
-	// Zero background overhead while Quick GPS is closed (no syscalls, no pool scans, no copies)
+	// Zero background overhead while closed AND zero periodic re-scanning while open:
+	// Scans ONCE cleanly right when the player opens Quick GPS!
+	(void)now;
 	if (!s_navActive.load()) return;
+	if (!s_forceScan.load()) return;
+	s_forceScan.store(false);
 
-	bool forced = s_forceScan.load();
-	if (forced) s_forceScan.store(false);
-	if (!forced && s_lastScanMs != 0 && (now - s_lastScanMs) < 1000u) return;
-	s_lastScanMs = now;
-
+	LocalVmaCache vma;
 	g_status.vehDamaged = (g_status.inVeh && veh) ? IsVehicleDamaged(veh) : false;
 
 	float px = g_status.posXf;
@@ -677,10 +664,11 @@ void TickNav(uint8_t* ped, uint8_t* veh, uint64_t now)
 	NavCatState tmpCats[NAV_CAT_COUNT];
 	InitCatSlots(tmpCats);
 
-	// 1. Live native CBlip pool + cached GXT2 English localization
-	int nativeBlips = ScanNativeMiniMapBlips(tmpCats, px, py, now);
+	// 1. Live native CBlip pool + locked active GXT2 lookup (zero stale pointers!)
+	int gxtSlots = 0;
+	int nativeBlips = ScanNativeMiniMapBlips(tmpCats, px, py, vma, &gxtSlots);
 
-	// 2. Personal / Last Spawned / Last Driven vehicle (only scan traffic pool if no personal car exists)
+	// 2. Personal / Spawned / Driven Vehicle (never route to partner's car or traffic while already driving!)
 	{
 		NavCatState& vCat = tmpCats[NAV_CAT_VEHICLE];
 		uint8_t* spawned = g_lastSpawnHandle ? ResolveEntityHandle(g_lastSpawnHandle) : nullptr;
@@ -690,13 +678,13 @@ void TickNav(uint8_t* ped, uint8_t* veh, uint64_t now)
 			float d = FastSqrt((vx - px) * (vx - px) + (vy - py) * (vy - py));
 			AddSpotToCat(vCat, "Last Spawned Ride", "Vice Suite Spawner", vx, vy, vz, d);
 		}
-		if (veh && !g_status.inVeh && s_vma.Readable((uint64_t)veh, 0xA0) && veh != spawned) {
+		if (!g_status.inVeh && veh && vma.Readable((uint64_t)veh, 0xA0) && veh != spawned) {
 			float vx, vy, vz;
 			GetEntityWorldPos(veh, &vx, &vy, &vz);
 			float d = FastSqrt((vx - px) * (vx - px) + (vy - py) * (vy - py));
 			AddSpotToCat(vCat, "Last Driven Ride", "Recent Vehicle", vx, vy, vz, d);
 		}
-		if (vCat.spotCount == 0) {
+		if (!g_status.inVeh && vCat.spotCount == 0) {
 			VehEntry nearby[12];
 			int nVeh = CollectNearbyVehicles(ped, veh, 260.0f * 260.0f, nearby, 12);
 			int best = -1;
@@ -733,9 +721,7 @@ void TickNav(uint8_t* ped, uint8_t* veh, uint64_t now)
 	memset(&dst, 0, sizeof(dst));
 	dst.nativeBlipsReady = (Offsets::BlipPool != 0 && nativeBlips > 0);
 	dst.nativeWaypointReady = (Offsets::SetNewWaypoint != 0 && Offsets::WaypointMgr != 0);
-	dst.nativeWaypointActive = NativeWaypointIsActive();
-	dst.useMetric = (Offsets::MeasurementSystem != 0) &&
-		(*(const volatile uint32_t*)(Detail::g_base + Offsets::MeasurementSystem) == 1u);
+	dst.nativeWaypointActive = NativeWaypointIsActive(vma);
 	int outCnt = 0;
 	for (int i = 0; i < NAV_CAT_COUNT; i++) {
 		if (tmpCats[i].spotCount > 0) {
@@ -748,8 +734,8 @@ void TickNav(uint8_t* ped, uint8_t* veh, uint64_t now)
 
 	if (!s_loggedNativeScan && nativeBlips > 0) {
 		s_loggedNativeScan = true;
-		Log("qgps: native scan ready - %d blips across %d cats (gxt=%d tables)",
-			nativeBlips, outCnt, s_gxtTableCount);
+		Log("qgps: native scan ready - %d blips across %d cats (gxt=%d live slots)",
+			nativeBlips, outCnt, gxtSlots);
 	}
 }
 

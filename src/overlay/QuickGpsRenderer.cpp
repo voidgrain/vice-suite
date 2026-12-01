@@ -135,8 +135,7 @@ namespace {
 			const QuickGps::RowView& y = b.rows[i];
 			if (x.present != y.present || x.selected != y.selected || x.cat != y.cat ||
 				x.icon != y.icon || x.spotIdx != y.spotIdx || x.spotCount != y.spotCount) return false;
-			if (strcmp(x.title, y.title) != 0 || strcmp(x.subtitle, y.subtitle) != 0 ||
-				strcmp(x.distStr, y.distStr) != 0) return false;
+			if (strcmp(x.title, y.title) != 0 || strcmp(x.subtitle, y.subtitle) != 0) return false;
 		}
 		return true;
 	}
@@ -411,45 +410,49 @@ namespace {
 
 					const int textX = kPadL + 68; // 120 (exact Main Menu textX)
 					const int rightCursor = barX1 - 28;
+					const int midY = ry0 + (int)kQgpsRowH / 2;
 
-					// Right column: Distance (FONT_MAIN) + Main-Menu-style < 1 / N > spot chevron selector
-					int distW = (int)MeasureText(FONT_MAIN, r.distStr);
-					int distX = rightCursor - distW;
-					DrawTextBand(FONT_MAIN, r.distStr, distX, ry0 + 13, gy, rightCursor + 2,
-						fg[0], fg[1], fg[2], dark ? 255 : 235);
-
-					int subLimit = distX - 24;
+					// Right column (1:1 Main Menu style): vertically centered < 1 / N > selector, "N spots", or chevron
+					int textLimit = rightCursor;
 					if (r.spotCount > 1) {
 						if (dark) {
 							char spStr[16];
 							snprintf(spStr, sizeof(spStr), "%d / %d", r.spotIdx + 1, r.spotCount);
 							int spW = (int)MeasureText(FONT_SMALL, spStr);
-							int arrY = ry0 + 60;
+							int arrY = midY - (int)UiAssets::kChevH / 2;
 							int arrRX = rightCursor - (int)UiAssets::kChevW;
-							int spX = arrRX - 10 - spW;
-							int arrLX = spX - 10 - (int)UiAssets::kChevW;
+							int spX = arrRX - 12 - spW;
+							int spY = midY - (int)UiAssets::kFontSmallHeight / 2;
+							int arrLX = spX - 12 - (int)UiAssets::kChevW;
 							BlitMask4(UiAssets::kChevLeftData, UiAssets::kChevW, UiAssets::kChevH,
 								arrLX, arrY, gy, rightCursor + 2, pal.textDark[0], pal.textDark[1], pal.textDark[2], 140);
-							DrawTextBand(FONT_SMALL, spStr, spX, ry0 + 57, gy, rightCursor + 2,
-								pal.textDark[0], pal.textDark[1], pal.textDark[2], 195);
+							DrawTextBand(FONT_SMALL, spStr, spX, spY, gy, rightCursor + 2,
+								pal.textDark[0], pal.textDark[1], pal.textDark[2], 220);
 							BlitMask4(UiAssets::kChevRightData, UiAssets::kChevW, UiAssets::kChevH,
 								arrRX, arrY, gy, rightCursor + 2, pal.textDark[0], pal.textDark[1], pal.textDark[2], 140);
-							if (arrLX - 20 < subLimit) subLimit = arrLX - 20;
+							textLimit = arrLX - 22;
 						} else {
 							char spStr[16];
 							snprintf(spStr, sizeof(spStr), "%d spots", r.spotCount);
 							int spW = (int)MeasureText(FONT_SMALL, spStr);
 							int spX = rightCursor - spW;
-							DrawTextBand(FONT_SMALL, spStr, spX, ry0 + 57, gy, rightCursor + 2,
-								pal.textDim[0], pal.textDim[1], pal.textDim[2], 165);
-							if (spX - 20 < subLimit) subLimit = spX - 20;
+							int spY = midY - (int)UiAssets::kFontSmallHeight / 2;
+							DrawTextBand(FONT_SMALL, spStr, spX, spY, gy, rightCursor + 2,
+								pal.textDim[0], pal.textDim[1], pal.textDim[2], 180);
+							textLimit = spX - 22;
 						}
+					} else {
+						int chevX = rightCursor - (int)UiAssets::kChevW;
+						BlitMask4(UiAssets::kChevRightData, UiAssets::kChevW, UiAssets::kChevH,
+							chevX, midY - (int)UiAssets::kChevH / 2, gy, rightCursor + 2,
+							fg[0], fg[1], fg[2], dark ? 175 : 88);
+						textLimit = chevX - 20;
 					}
 
-					// Left column: Primary 44px Category + Secondary 36px Real Mission / Place Name
-					DrawTextBand(FONT_MAIN, r.title, textX, ry0 + 13, gy, distX - 24, fg[0], fg[1], fg[2], 255);
+					// Left column: Primary 44px Category + Secondary 36px Real Mission / Place Name (full room!)
+					DrawTextBand(FONT_MAIN, r.title, textX, ry0 + 13, gy, textLimit, fg[0], fg[1], fg[2], 255);
 					const uint8_t* subCol = dark ? pal.textDark : pal.textDim;
-					DrawTextBand(FONT_SMALL, r.subtitle, textX, ry0 + 57, gy, subLimit,
+					DrawTextBand(FONT_SMALL, r.subtitle, textX, ry0 + 57, gy, textLimit,
 						subCol[0], subCol[1], subCol[2], dark ? 175 : 210);
 				}
 

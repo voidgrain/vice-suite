@@ -15,7 +15,6 @@ struct RowView {
 	char title[28];      // Primary 44px label ("Mod Shop", "Mission", or "Saved Slot 1")
 	char subtitle[44];   // Secondary 36px real place/mission name ("Mitchel Auto Center", "Twist Wrist, Smash, Grab")
 	char place[32];      // Category/role helper ("Auto Shop", "Story Mission", "Leonida Bookmark")
-	char distStr[16];    // Right-aligned 44px distance ("304 m", "1.2 km")
 	int spotIdx;
 	int spotCount;
 };
@@ -41,6 +40,5 @@ struct View {
 void Tick();
 bool IsOpen();
 void Close(uint32_t releaseMask = 0);
-void FormatDist(float distM, bool useMetric, char* out, int cap);
 
 } // namespace QuickGps

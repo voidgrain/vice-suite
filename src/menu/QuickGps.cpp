@@ -170,16 +170,15 @@ namespace {
 					r.spotIdx = spIdx;
 					r.spotCount = cat.spotCount;
 				}
-				FormatDist(sp.distM, nav.useMetric, r.distStr, (int)sizeof(r.distStr));
 			}
 
 			if (count > 0) {
 				const RowView& sr = v.rows[s_selRow];
 				if (sr.spotCount > 1) {
-					snprintf(v.desc, sizeof(v.desc), "%s - Left/Right cycles %d nearby spots.",
-						sr.place[0] ? sr.place : sr.title, sr.spotCount);
+					snprintf(v.desc, sizeof(v.desc), "%s - Sorted closest first (Left/Right switches spot).",
+						sr.place[0] ? sr.place : sr.title);
 				} else {
-					snprintf(v.desc, sizeof(v.desc), "%s - Press Cross for GPS route or Triangle to warp.",
+					snprintf(v.desc, sizeof(v.desc), "%s - Cross sets GPS route, Triangle warps directly.",
 						sr.place[0] ? sr.place : sr.title);
 				}
 			} else if (s_activeGroup == Engine::NAV_GRP_SAVED) {
@@ -192,35 +191,6 @@ namespace {
 		v.rev = ++s_viewRev;
 		Overlay::PublishQuickGps(v);
 		s_publishedClosed = !s_open;
-	}
-}
-
-void FormatDist(float distM, bool useMetric, char* out, int cap)
-{
-	if (!out || cap <= 0) return;
-	if (distM < 0.0f) distM = 0.0f;
-	if (useMetric) {
-		// Exact Rockstar thresholds from 0x8BCC160: > 1.00 km -> "%.2f km", else "%d m"
-		if (distM > 1000.0f) {
-			int hundredths = (int)(distM * 0.1f + 0.5f);
-			if (hundredths >= 10000) snprintf(out, (size_t)cap, "%d km", hundredths / 100);
-			else if (hundredths >= 1000) snprintf(out, (size_t)cap, "%d.%d km", hundredths / 100, (hundredths % 100) / 10);
-			else snprintf(out, (size_t)cap, "%d.%02d km", hundredths / 100, hundredths % 100);
-		} else {
-			snprintf(out, (size_t)cap, "%d m", (int)(distM + 0.5f));
-		}
-	} else {
-		// Exact Rockstar thresholds from 0x8BCC160: > 0.10 mi -> "%.2f mi", else "%d ft"
-		float mi = distM * 0.0006213712f;
-		if (mi > 0.10f) {
-			int hundredths = (int)(mi * 100.0f + 0.5f);
-			if (hundredths >= 10000) snprintf(out, (size_t)cap, "%d mi", hundredths / 100);
-			else if (hundredths >= 1000) snprintf(out, (size_t)cap, "%d.%d mi", hundredths / 100, (hundredths % 100) / 10);
-			else snprintf(out, (size_t)cap, "%d.%02d mi", hundredths / 100, hundredths % 100);
-		} else {
-			int ft = (int)(distM * 3.28084f + 0.5f);
-			snprintf(out, (size_t)cap, "%d ft", ft);
-		}
 	}
 }
 
@@ -256,6 +226,7 @@ void Tick()
 			s_selRow = 0;
 			s_scroll = 0;
 			s_ctxTag[0] = 0;
+			for (int i = 0; i < Engine::NAV_CAT_COUNT; i++) s_spotByCat[i] = 0;
 			Input::Block(kUsed);
 			Engine::SetNavActive(true);
 			Sound::Play(Sound::SELECT);
@@ -263,10 +234,6 @@ void Tick()
 			Engine::NavSnapshot nav;
 			Engine::GetNavSnapshot(&nav);
 			s_lastNavRev = nav.rev;
-			if (nav.catCount > 0) {
-				ApplySmartPreFocus(nav, Engine::GetStatus());
-				s_pendingPreFocus = false;
-			}
 			BuildAndPublish(nav);
 		} else if (!s_publishedClosed) {
 			Engine::NavSnapshot empty = {};
@@ -348,11 +315,7 @@ void Tick()
 		if (pressed & SCE_PAD_BUTTON_CROSS) {
 			Engine::QueueWaypoint(sp.x, sp.y, sp.z, cat.cat, cat.icon, cat.accentRgb, sp.name, sp.place);
 			Sound::Play(Sound::ACTIVATE);
-			char sub[56];
-			char dStr[16];
-			FormatDist(sp.distM, nav.useMetric, dStr, (int)sizeof(dStr));
-			snprintf(sub, sizeof(sub), "%s - %s", sp.name, dStr);
-			Overlay::ShowToast("GPS Route Set", sub, cat.icon);
+			Overlay::ShowToast("GPS Route Set", sp.name, cat.icon);
 			Close(SCE_PAD_BUTTON_CROSS);
 			return;
 		}
@@ -379,8 +342,6 @@ void Tick()
 		}
 	}
 
-	// Publish while open so selection glide & tab underline animate smoothly;
-	// PublishQuickGps() compares full view + anim positions and is a no-op once settled!
 	BuildAndPublish(nav);
 }
 
