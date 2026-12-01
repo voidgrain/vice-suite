@@ -102,10 +102,14 @@ const uint64_t EntityPools          = 0xE799500;
 const uint64_t VehiclePoolPtr       = 0xE799518;  // EntityPools[3]
 const uint64_t PhysicsLockSingleton = 0xE6B6F10;
 
-// Quick GPS native minimap & waypoint hooks (0 = awaiting live PPSA38500 01.002.001 discovery)
-const uint64_t MiniMapBlips         = 0;          // CMiniMap live blip list
-const uint64_t SetNewWaypoint       = 0;          // void(float x, float y)
-const uint64_t ClearWaypoint        = 0;          // void()
+// Quick GPS native minimap, localization & waypoint hooks (01.002.001)
+const uint64_t BlipPool             = 0xE769488;  // fwPool<CBlip>*
+const uint64_t BlipManager          = 0xE76F508;  // CBlipManager* (map visibility bitmask at +0xA98)
+const uint64_t TextStoreArr         = 0xE76B238;  // GXT2 streaming slot array (+0x8 stride, +0xC cap, +0x20 bitmap)
+const uint64_t WaypointMgr          = 0xAFAB588;  // CWaypointMgr* (active CBlip* +0x8, pending +0x2E)
+const uint64_t MapScriptFlag        = 0xAF08870;  // u8 dirty flag set by map/waypoint ops
+const uint64_t SetNewWaypoint       = 0x528F9E0;  // void(void* wpMgr, const void* opts, __m128 xy, float z)
+const uint64_t ClearWaypoint        = 0x524D6E0;  // void(void* wpMgr, int slot0, int a2, int a3)
 
 // verified .text patch & cave RVAs (01.002.001)
 const uint64_t PatchVignette1       = 0xA722AF;
