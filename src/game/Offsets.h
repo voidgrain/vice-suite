@@ -102,6 +102,22 @@ const uint64_t EntityPools          = 0xE799500;
 const uint64_t VehiclePoolPtr       = 0xE799518;  // EntityPools[3]
 const uint64_t PhysicsLockSingleton = 0xE6B6F10;
 
+// Quick GPS native minimap, localization & waypoint hooks (01.002.001)
+const uint64_t BlipPool             = 0xE769488;  // fwPool<CBlip>*
+const uint64_t BlipManager          = 0xE76F508;  // CBlipManager* (map visibility bitmask at +0xA98)
+const uint64_t TextBaseIdx          = 0xE76B208;  // u32 base slot index offset
+const uint64_t TextGenBits          = 0xE76B20C;  // u32 generation bits (& 0x3F << 22)
+const uint64_t TextLangBucketCap    = 0xE76B2F0;  // u32 allocated capacity of language bucket table
+const uint64_t TextLangBuckets      = 0xE76B2F8;  // void** active language bucket table
+const uint64_t TextLangCount        = 0xE76B314;  // u32 active mounted language group count
+const uint64_t TextLangHandles      = 0xE76B318;  // u64* active mounted language handles
+const uint64_t TextStoreLock        = 0xE76B330;  // recursive mutex protecting TextStore streaming (0x1050 / 0x1000)
+const uint64_t TextLookupSlot       = 0x8BE9B30;  // void*(uint32_t slot, uint32_t gxtHash) pure read-only AVX2 lookup
+const uint64_t WaypointMgr          = 0xAFAB588;  // CWaypointMgr* (active CBlip* +0x8, pending +0x2E)
+const uint64_t MapScriptFlag        = 0xAF08870;  // u8 dirty flag set by map/waypoint ops
+const uint64_t SetNewWaypoint       = 0x528F9E0;  // void(void* wpMgr, const void* opts, __m128 xy, float z)
+const uint64_t ClearWaypoint        = 0x524D6E0;  // void(void* wpMgr, int slot0, int a2, int a3)
+
 // verified .text patch & cave RVAs (01.002.001)
 const uint64_t PatchVignette1       = 0xA722AF;
 const uint64_t PatchVignette2       = 0xA724CD;

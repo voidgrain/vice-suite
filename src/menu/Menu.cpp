@@ -1,4 +1,5 @@
 #include "Menu.h"
+#include "menu/QuickGps.h"
 #include "core/Input.h"
 #include "overlay/Overlay.h"
 #include "core/PinStore.h"
@@ -288,6 +289,7 @@ void Tick()
 
 	if (!s_open) {
 		if ((held & kOpen) == kOpen && (Input::Pressed() & kOpen)) {
+			if (QuickGps::IsOpen()) QuickGps::Close(0);
 			s_open = true;
 			Input::Block(kUsed);
 			if (s_resetOnNextOpen) {
@@ -350,7 +352,7 @@ void Tick()
 	s_select = (pressed & SCE_PAD_BUTTON_CROSS) != 0;
 	s_pinToggle = (pressed & SCE_PAD_BUTTON_SQUARE) != 0;
 	s_triPress = (pressed & SCE_PAD_BUTTON_TRIANGLE) != 0;
-	s_left = Input::Repeat(SCE_PAD_BUTTON_LEFT);
+	s_left = Input::Repeat(SCE_PAD_BUTTON_LEFT) && !(held & SCE_PAD_BUTTON_R3);
 	s_right = Input::Repeat(SCE_PAD_BUTTON_RIGHT) && !(held & SCE_PAD_BUTTON_R3);
 	bool up = Input::Repeat(SCE_PAD_BUTTON_UP);
 	bool down = Input::Repeat(SCE_PAD_BUTTON_DOWN);

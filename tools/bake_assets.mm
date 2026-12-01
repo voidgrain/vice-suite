@@ -1546,6 +1546,158 @@ static void DrawIcon(CGContextRef ctx, int iconId, bool solid, int sz) {
         CGPathRelease(body);
         break;
     }
+    case 68: { // HOME (Safehouse)
+        if (solid) {
+            CGContextBeginPath(ctx);
+            CGContextMoveToPoint(ctx, 3.0 * s, 11.4 * s);
+            CGContextAddLineToPoint(ctx, 12.0 * s, 3.6 * s);
+            CGContextAddLineToPoint(ctx, 21.0 * s, 11.4 * s);
+            CGContextAddLineToPoint(ctx, 18.6 * s, 11.4 * s);
+            CGContextAddLineToPoint(ctx, 18.6 * s, 20.4 * s);
+            CGContextAddLineToPoint(ctx, 5.4 * s, 20.4 * s);
+            CGContextAddLineToPoint(ctx, 5.4 * s, 11.4 * s);
+            CGContextClosePath(ctx);
+            CGContextFillPath(ctx);
+            CGContextSetGrayFillColor(ctx, 0.0, 1.0);
+            CGContextFillRect(ctx, CGRectMake(9.8 * s, 14.0 * s, 4.4 * s, 6.4 * s));
+        } else {
+            CGContextBeginPath(ctx);
+            CGContextMoveToPoint(ctx, 3.2 * s, 11.2 * s);
+            CGContextAddLineToPoint(ctx, 12.0 * s, 3.8 * s);
+            CGContextAddLineToPoint(ctx, 20.8 * s, 11.2 * s);
+            CGContextStrokePath(ctx);
+            CGContextBeginPath(ctx);
+            CGContextMoveToPoint(ctx, 5.8 * s, 9.6 * s);
+            CGContextAddLineToPoint(ctx, 5.8 * s, 20.0 * s);
+            CGContextAddLineToPoint(ctx, 18.2 * s, 20.0 * s);
+            CGContextAddLineToPoint(ctx, 18.2 * s, 9.6 * s);
+            CGContextStrokePath(ctx);
+            CGContextSetLineWidth(ctx, 1.45 * s);
+            CGContextStrokeRect(ctx, CGRectMake(10.0 * s, 14.4 * s, 4.0 * s, 5.6 * s));
+        }
+        break;
+    }
+    case 69: { // BAG (Store / Pawn & Loan)
+        CGContextBeginPath(ctx);
+        CGContextMoveToPoint(ctx, 5.0 * s, 9.4 * s);
+        CGContextAddLineToPoint(ctx, 19.0 * s, 9.4 * s);
+        CGContextAddLineToPoint(ctx, 17.9 * s, 19.8 * s);
+        CGContextAddLineToPoint(ctx, 6.1 * s, 19.8 * s);
+        CGContextClosePath(ctx);
+        if (solid) CGContextFillPath(ctx);
+        else CGContextStrokePath(ctx);
+        CGContextBeginPath(ctx);
+        CGContextAddArc(ctx, 12.0 * s, 9.4 * s, 3.6 * s, M_PI, 0.0, 0);
+        CGContextStrokePath(ctx);
+        break;
+    }
+    case 70: { // SHIRT (Clothing)
+        CGContextBeginPath(ctx);
+        CGContextMoveToPoint(ctx, 8.4 * s, 4.4 * s);
+        CGContextAddQuadCurveToPoint(ctx, 12.0 * s, 7.6 * s, 15.6 * s, 4.4 * s);
+        CGContextAddLineToPoint(ctx, 20.4 * s, 7.6 * s);
+        CGContextAddLineToPoint(ctx, 18.2 * s, 11.2 * s);
+        CGContextAddLineToPoint(ctx, 16.0 * s, 10.0 * s);
+        CGContextAddLineToPoint(ctx, 16.0 * s, 20.0 * s);
+        CGContextAddLineToPoint(ctx, 8.0 * s, 20.0 * s);
+        CGContextAddLineToPoint(ctx, 8.0 * s, 10.0 * s);
+        CGContextAddLineToPoint(ctx, 5.8 * s, 11.2 * s);
+        CGContextAddLineToPoint(ctx, 3.6 * s, 7.6 * s);
+        CGContextClosePath(ctx);
+        if (solid) CGContextFillPath(ctx);
+        else CGContextStrokePath(ctx);
+        break;
+    }
+    case 71: { // GAS (Gas Station)
+        CGPathRef pump = CGPathCreateWithRoundedRect(CGRectMake(4.4 * s, 4.2 * s, 9.6 * s, 15.6 * s), 1.8 * s, 1.8 * s, nullptr);
+        CGContextAddPath(ctx, pump);
+        if (solid) {
+            CGContextFillPath(ctx);
+            CGContextSetGrayFillColor(ctx, 0.0, 1.0);
+            CGContextFillRect(ctx, CGRectMake(6.4 * s, 6.4 * s, 5.6 * s, 4.4 * s));
+        } else {
+            CGContextStrokePath(ctx);
+            CGContextSetLineWidth(ctx, 1.4 * s);
+            CGContextStrokeRect(ctx, CGRectMake(6.6 * s, 6.4 * s, 5.2 * s, 4.2 * s));
+        }
+        CGPathRelease(pump);
+        CGContextSetLineWidth(ctx, 1.65 * s);
+        CGContextBeginPath(ctx);
+        CGContextMoveToPoint(ctx, 3.4 * s, 20.2 * s);
+        CGContextAddLineToPoint(ctx, 15.2 * s, 20.2 * s);
+        CGContextMoveToPoint(ctx, 14.0 * s, 9.2 * s);
+        CGContextAddLineToPoint(ctx, 16.8 * s, 9.2 * s);
+        CGContextAddQuadCurveToPoint(ctx, 18.6 * s, 9.2 * s, 18.6 * s, 11.2 * s);
+        CGContextAddLineToPoint(ctx, 18.6 * s, 16.4 * s);
+        CGContextAddArc(ctx, 19.8 * s, 16.4 * s, 1.2 * s, M_PI, 0.0, 1);
+        CGContextAddLineToPoint(ctx, 21.0 * s, 9.4 * s);
+        CGContextAddLineToPoint(ctx, 18.4 * s, 6.2 * s);
+        CGContextStrokePath(ctx);
+        break;
+    }
+    case 72: { // SCISSORS (Barber)
+        if (solid) CGContextSetLineWidth(ctx, 2.0 * s);
+        CGContextStrokeEllipseInRect(ctx, CGRectMake(3.6 * s, 4.6 * s, 5.4 * s, 5.4 * s));
+        CGContextStrokeEllipseInRect(ctx, CGRectMake(3.6 * s, 14.0 * s, 5.4 * s, 5.4 * s));
+        CGContextBeginPath(ctx);
+        CGContextMoveToPoint(ctx, 8.6 * s, 8.4 * s);
+        CGContextAddLineToPoint(ctx, 20.2 * s, 17.2 * s);
+        CGContextMoveToPoint(ctx, 8.6 * s, 15.6 * s);
+        CGContextAddLineToPoint(ctx, 20.2 * s, 6.8 * s);
+        CGContextStrokePath(ctx);
+        break;
+    }
+    case 73: { // HOSPITAL (Medical cross)
+        CGPathRef box = CGPathCreateWithRoundedRect(CGRectMake(3.8 * s, 3.8 * s, 16.4 * s, 16.4 * s), 3.2 * s, 3.2 * s, nullptr);
+        CGContextAddPath(ctx, box);
+        if (solid) {
+            CGContextFillPath(ctx);
+            CGContextSetGrayFillColor(ctx, 0.0, 1.0);
+            CGContextFillRect(ctx, CGRectMake(10.4 * s, 7.2 * s, 3.2 * s, 9.6 * s));
+            CGContextFillRect(ctx, CGRectMake(7.2 * s, 10.4 * s, 9.6 * s, 3.2 * s));
+        } else {
+            CGContextStrokePath(ctx);
+            CGContextSetLineWidth(ctx, 2.0 * s);
+            CGContextBeginPath(ctx);
+            CGContextMoveToPoint(ctx, 12.0 * s, 7.6 * s); CGContextAddLineToPoint(ctx, 12.0 * s, 16.4 * s);
+            CGContextMoveToPoint(ctx, 7.6 * s, 12.0 * s); CGContextAddLineToPoint(ctx, 16.4 * s, 12.0 * s);
+            CGContextStrokePath(ctx);
+        }
+        CGPathRelease(box);
+        break;
+    }
+    case 74: { // MUSIC (Nightclub)
+        CGContextBeginPath(ctx);
+        CGContextMoveToPoint(ctx, 9.2 * s, 17.4 * s);
+        CGContextAddLineToPoint(ctx, 9.2 * s, 6.2 * s);
+        CGContextAddLineToPoint(ctx, 19.2 * s, 4.2 * s);
+        CGContextAddLineToPoint(ctx, 19.2 * s, 15.4 * s);
+        CGContextStrokePath(ctx);
+        if (solid) {
+            CGContextFillEllipseInRect(ctx, CGRectMake(4.0 * s, 14.8 * s, 5.6 * s, 5.0 * s));
+            CGContextFillEllipseInRect(ctx, CGRectMake(14.0 * s, 12.8 * s, 5.6 * s, 5.0 * s));
+        } else {
+            CGContextStrokeEllipseInRect(ctx, CGRectMake(4.2 * s, 15.0 * s, 5.0 * s, 4.6 * s));
+            CGContextStrokeEllipseInRect(ctx, CGRectMake(14.2 * s, 13.0 * s, 5.0 * s, 4.6 * s));
+        }
+        break;
+    }
+    case 75: { // FLAG (Street Race)
+        CGContextBeginPath(ctx);
+        CGContextMoveToPoint(ctx, 5.6 * s, 20.4 * s);
+        CGContextAddLineToPoint(ctx, 5.6 * s, 4.0 * s);
+        CGContextStrokePath(ctx);
+        CGContextBeginPath(ctx);
+        CGContextMoveToPoint(ctx, 5.8 * s, 4.6 * s);
+        CGContextAddLineToPoint(ctx, 19.2 * s, 4.6 * s);
+        CGContextAddLineToPoint(ctx, 16.0 * s, 9.2 * s);
+        CGContextAddLineToPoint(ctx, 19.2 * s, 13.8 * s);
+        CGContextAddLineToPoint(ctx, 5.8 * s, 13.8 * s);
+        CGContextClosePath(ctx);
+        if (solid) CGContextFillPath(ctx);
+        else CGContextStrokePath(ctx);
+        break;
+    }
     default: break;
     }
 }
@@ -1746,6 +1898,7 @@ int main(int argc, char** argv) {
     BakedFont fTitle = BakeFont("Title", "AvenirNext-Medium",  36.5, 48, 36, 0);
     BakedFont fSmall = BakeFont("Small", "AvenirNext-Medium",  27.0, 36, 27, 0);
     BakedFont fCond  = BakeFont("Cond",  "DINCondensed-Bold",  37.0, 44, 34, 1);
+    BakedFont fMicro = BakeFont("Micro", "AvenirNext-DemiBold",20.5, 28, 21, 0);
 
     // Compact VI hollow outline logo (96x68 at 4K = 40x28 at 1600p)
     const int kLogoW = 96, kLogoH = 68;
@@ -1757,8 +1910,8 @@ int main(int argc, char** argv) {
     }
     auto logoPk = Pack4(logoGray);
 
-    // 68 icon IDs (0..67), 2 variants each (line, solid), 40x40 px (800 bytes/variant)
-    const int kIconSz = 40, kIconCount = 68;
+    // 76 icon IDs (0..75), 2 variants each (line, solid), 40x40 px (800 bytes/variant)
+    const int kIconSz = 40, kIconCount = 76;
     std::vector<uint8_t> allIconsPk;
     std::vector<std::vector<uint8_t>> iconPreviewGray;
     for (int id = 0; id < kIconCount; id++) {
@@ -1855,6 +2008,7 @@ int main(int argc, char** argv) {
     EmitFont(f, fTitle);
     EmitFont(f, fSmall);
     EmitFont(f, fCond);
+    EmitFont(f, fMicro);
 
     fprintf(f, "inline const uint32_t kLogoVIW = %d, kLogoVIH = %d;\n", kLogoW, kLogoH);
     EmitArray(f, "inline const uint8_t kLogoVIData", logoPk);
@@ -1966,8 +2120,8 @@ int main(int argc, char** argv) {
     }
 
     size_t totalBytes = fMain.packed.size() + fTitle.packed.size() + fSmall.packed.size() + fCond.packed.size() +
-                        logoPk.size() + allIconsPk.size() + allBtnsPk.size() + allBtnsInlinePk.size() +
-                        dpadPk.size() + chevRPk.size() + chevLPk.size() + starPk.size();
+                        fMicro.packed.size() + logoPk.size() + allIconsPk.size() + allBtnsPk.size() +
+                        allBtnsInlinePk.size() + dpadPk.size() + chevRPk.size() + chevLPk.size() + starPk.size();
     printf("Baked UiAssets.h cleanly (%zu KB total packed masks)\n", totalBytes / 1024);
     return 0;
 }

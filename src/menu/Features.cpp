@@ -1,4 +1,5 @@
 #include "menu/FeaturesInternal.h"
+#include "menu/QuickGps.h"
 #include "overlay/Overlay.h"
 #include "core/Input.h"
 #include "core/Sound.h"
@@ -294,13 +295,13 @@ void PollEvents()
 		s_trackerPromptVeh = 0;
 	} else if (engSt.vehHandle != 0) {
 		if (s_trackerPromptActive) {
-			if (Menu::IsOpen() || g_st.autoRemoveTracker ||
+			if (Menu::IsOpen() || QuickGps::IsOpen() || g_st.autoRemoveTracker ||
 				engSt.vehHandle != s_trackerPromptVeh ||
 				engSt.vehTracker == Engine::TRACKER_NONE ||
 				now >= s_trackerPromptUntilMs) {
 				s_trackerPromptActive = false;
 				Input::BlockPrompt(0);
-				if (Menu::IsOpen()) Overlay::DismissTrackerPromptToast();
+				if (Menu::IsOpen() || QuickGps::IsOpen()) Overlay::DismissTrackerPromptToast();
 			} else if ((Input::Pressed() & SCE_PAD_BUTTON_RIGHT) && !(Input::Held() & SCE_PAD_BUTTON_R3)) {
 				s_trackerPromptActive = false;
 				Input::BlockPrompt(0);
@@ -308,7 +309,7 @@ void PollEvents()
 				Engine::Queue(Engine::Op::VehRemoveTracker);
 				Sound::Play(Sound::ACTIVATE);
 			}
-		} else if (!Menu::IsOpen() && !g_st.autoRemoveTracker &&
+		} else if (!Menu::IsOpen() && !QuickGps::IsOpen() && !g_st.autoRemoveTracker &&
 			engSt.vehTracker != Engine::TRACKER_NONE &&
 			engSt.vehHandle != s_trackerPromptVeh) {
 			s_trackerPromptVeh = engSt.vehHandle;

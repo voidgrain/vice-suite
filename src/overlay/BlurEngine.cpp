@@ -243,6 +243,13 @@ bool CaptureSmoothBg(uint64_t buffer, uint64_t nowMs, uint32_t /*cardH*/)
 		g_panelBlur, kBlurW, kBlurH, nowMs);
 }
 
+bool CaptureQuickGpsBg(uint64_t buffer, uint64_t nowMs)
+{
+	// Always sample full kQgpsMaxCardH so switching between short/tall filter tabs never shifts blur luma
+	return CaptureSmoothBgState(buffer, kQgpsX, kQgpsY, kQgpsW, (int)kQgpsMaxCardH - 8,
+		g_panelBlur, kQgpsBlurW, kQgpsBlurH, nowMs);
+}
+
 bool CaptureToastBg(uint64_t buffer, uint64_t nowMs, uint32_t toastY)
 {
 	return CaptureSmoothBgState(buffer, kToastX, toastY, kToastW, (int)kToastH - 8,
@@ -259,6 +266,12 @@ int CountPanelSentinels(uint64_t buffer, uint32_t expect, uint32_t botY)
 {
 	uint32_t sy[6] = { kSentTopY, kSentTopY, kSentMidY, kSentMidY, botY, botY };
 	return CountSentinelsAt(buffer, kX, kY, kSentX, sy, 6, expect);
+}
+
+int CountQuickGpsSentinels(uint64_t buffer, uint32_t expect, uint32_t botY)
+{
+	uint32_t sy[6] = { kQgpsSentTopY, kQgpsSentTopY, kQgpsSentMidY, kQgpsSentMidY, botY, botY };
+	return CountSentinelsAt(buffer, kQgpsX, kQgpsY, kQgpsSentX, sy, 6, expect);
 }
 
 int CountToastSentinels(uint64_t buffer, uint32_t expect, uint32_t toastY)

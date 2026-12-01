@@ -62,7 +62,7 @@ namespace {
 		uint8_t autoRestore;     // 0=Off, 1=On (default 1)
 		uint8_t weatherSeason;   // 0=Auto, 1=Winter, 2=Spring, 3=Summer, 4=Autumn
 		uint8_t closeOnSpawnEnc; // 0=default On, 1=Off, 2=On
-		uint8_t reserved;
+		uint8_t qgpsFlags;       // bits 0..1: ambient cap (0=default On, 1=Off, 2=On)
 		uint32_t savedCheats;    // CheatBit bitmask
 		uint32_t checksum;
 	};

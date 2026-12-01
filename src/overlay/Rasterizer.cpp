@@ -28,6 +28,12 @@ namespace {
 			*outAdv = UiAssets::kFontSmallAdvances;
 			*outOff = UiAssets::kFontSmallOffsets;
 			*outData = UiAssets::kFontSmallData;
+		} else if (fk == FONT_MICRO) {
+			*outH = UiAssets::kFontMicroHeight;
+			*outW = UiAssets::kFontMicroWidths;
+			*outAdv = UiAssets::kFontMicroAdvances;
+			*outOff = UiAssets::kFontMicroOffsets;
+			*outData = UiAssets::kFontMicroData;
 		} else {
 			*outH = UiAssets::kFontCondHeight;
 			*outW = UiAssets::kFontCondWidths;
@@ -192,6 +198,121 @@ void DrawRoundedRectBandBuf(uint32_t* band, uint8_t* wBand, uint32_t bufW,
 				BlendBandPxBuf(band, wBand, bandRow + (uint32_t)px, fillR, fillG, fillB, a);
 			} else {
 				BlendBandPxBuf(band, wBand, bandRow + (uint32_t)px, fillR, fillG, fillB, fillA);
+			}
+		}
+	}
+}
+
+void DrawRoundedBorderBandBuf(uint32_t* band, uint8_t* wBand, uint32_t bufW,
+	int x0, int y0, int x1, int y1, int rad, uint32_t bandY,
+	uint8_t r, uint8_t g, uint8_t b, uint8_t a)
+{
+	int w = x1 - x0;
+	int h = y1 - y0;
+	if (w <= 2 || h <= 2 || a == 0) return;
+	int yS = (int)bandY > y0 ? (int)bandY : y0;
+	int yE = (int)(bandY + 8) < y1 ? (int)(bandY + 8) : y1;
+	if (yS >= yE) return;
+	int cx0 = x0 < 0 ? 0 : x0;
+	int cx1 = x1 > (int)bufW ? (int)bufW : x1;
+	if (cx0 >= cx1) return;
+
+	if (rad * 2 > w) rad = w / 2;
+	if (rad * 2 > h) rad = h / 2;
+	int r2Out = rad * rad;
+	int rIn = (rad > 1) ? (rad - 1) : 0;
+	int r2In = rIn * rIn;
+	int inL = x0 + rad;
+	int inR = x1 - 1 - rad;
+	int inT = y0 + rad;
+	int inB = y1 - 1 - rad;
+
+	for (int py = yS; py < yE; py++) {
+		int dy = (py < inT) ? (inT - py) : (py > inB ? (py - inB) : 0);
+		uint32_t bandRow = (uint32_t)(py - (int)bandY) * bufW;
+		for (int px = cx0; px < cx1; px++) {
+			int dx = (px < inL) ? (inL - px) : (px > inR ? (px - inR) : 0);
+			if (dx && dy) {
+				int d2 = dx * dx + dy * dy;
+				if (d2 <= r2Out && d2 >= r2In) {
+					BlendBandPxBuf(band, wBand, bandRow + (uint32_t)px, r, g, b, a);
+				}
+			} else if (py == y0 || py == y1 - 1 || px == x0 || px == x1 - 1) {
+				BlendBandPxBuf(band, wBand, bandRow + (uint32_t)px, r, g, b, a);
+			}
+		}
+	}
+}
+
+void DrawNavArrowBandBuf(uint32_t* band, uint8_t* wBand, uint32_t bufW,
+	int cx, int cy, int rad, int deg, uint32_t bandY,
+	uint8_t r, uint8_t g, uint8_t b, uint8_t maxA)
+{
+	if (rad < 4 || maxA == 0) return;
+	int y0 = cy - rad - 1;
+	int y1 = cy + rad + 2;
+	int yS = (int)bandY > y0 ? (int)bandY : y0;
+	int yE = (int)(bandY + 8) < y1 ? (int)(bandY + 8) : y1;
+	if (yS >= yE) return;
+
+	// Quarter-wave sine table in [0..256] (0..90 deg in 1-deg steps, 91 entries)
+	static const uint16_t kSinQ[91] = {
+		  0,  4,  9, 13, 18, 22, 27, 31, 36, 40, 44, 49, 53, 58, 62, 66,
+		 71, 75, 79, 83, 88, 92, 96,100,104,108,112,116,120,124,128,132,
+		136,139,143,147,150,154,158,161,165,168,171,175,178,181,184,187,
+		190,193,196,199,202,204,207,210,212,215,217,219,222,224,226,228,
+		230,232,234,236,237,239,241,242,243,245,246,247,248,249,250,251,
+		252,253,253,254,254,255,255,255,256,256,256
+	};
+	auto sin256 = [&](int a) -> int {
+		a %= 360;
+		if (a < 0) a += 360;
+		if (a <= 90) return (int)kSinQ[a];
+		if (a <= 180) return (int)kSinQ[180 - a];
+		if (a <= 270) return -(int)kSinQ[a - 180];
+		return -(int)kSinQ[360 - a];
+	};
+	int s = sin256(deg);
+	int c = sin256(deg + 90);
+
+	// 4-point navigation dart in local coords (0 deg = pointing UP -Y), scaled by rad
+	// Tip=(0,-1.0), RightWing=(+0.78,+0.82), TailNotch=(0,+0.38), LeftWing=(-0.78,+0.82)
+	int lx[4] = { 0, (rad * 78) / 100, 0, -(rad * 78) / 100 };
+	int ly[4] = { -rad, (rad * 82) / 100, (rad * 38) / 100, (rad * 82) / 100 };
+	int vx[4], vy[4];
+	for (int i = 0; i < 4; i++) {
+		vx[i] = cx + ((lx[i] * c - ly[i] * s) >> 8);
+		vy[i] = cy + ((lx[i] * s + ly[i] * c) >> 8);
+	}
+
+	int x0 = cx - rad - 1;
+	int x1 = cx + rad + 2;
+	if (x0 < 0) x0 = 0;
+	if (x1 > (int)bufW) x1 = (int)bufW;
+
+	// 2x2 supersampled anti-aliasing per pixel for razor-sharp edges at any rotation angle
+	for (int py = yS; py < yE; py++) {
+		uint32_t bandRow = (uint32_t)(py - (int)bandY) * bufW;
+		for (int px = x0; px < x1; px++) {
+			int hits = 0;
+			for (int sy = 0; sy < 2; sy++) {
+				for (int sx = 0; sx < 2; sx++) {
+					int spx = px * 2 + sx;
+					int spy = py * 2 + sy;
+					auto edge2 = [&](int i0, int i1) -> int {
+						return (spx - vx[i0] * 2) * (vy[i1] * 2 - vy[i0] * 2) -
+							(spy - vy[i0] * 2) * (vx[i1] * 2 - vx[i0] * 2);
+					};
+					int a0 = edge2(0, 1), a1 = edge2(1, 2), a2 = edge2(2, 0);
+					bool t1 = (a0 >= 0 && a1 >= 0 && a2 >= 0) || (a0 <= 0 && a1 <= 0 && a2 <= 0);
+					int b0 = edge2(0, 2), b1 = edge2(2, 3), b2 = edge2(3, 0);
+					bool t2 = (b0 >= 0 && b1 >= 0 && b2 >= 0) || (b0 <= 0 && b1 <= 0 && b2 <= 0);
+					if (t1 || t2) hits++;
+				}
+			}
+			if (hits > 0) {
+				uint8_t a = (hits == 4) ? maxA : (uint8_t)((maxA * (uint32_t)hits) >> 2);
+				BlendBandPxBuf(band, wBand, bandRow + (uint32_t)px, r, g, b, a);
 			}
 		}
 	}

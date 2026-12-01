@@ -37,7 +37,9 @@ enum class Op {
 	ResetAllMoney,
 	MaxStats,
 	ApplySeason,
-	UnlockWeatherPin
+	UnlockWeatherPin,
+	SetWaypoint,
+	ClearWaypoint
 };
 
 bool Init(uint64_t base, uint64_t end);
@@ -117,11 +119,79 @@ struct Status {
 	int hour, minute;
 	int posX, posY, posZ;
 	float posXf, posYf, posZf;
+	float headingDeg;
 	int speedKmh;
 	uint8_t vehTracker;
 	bool inVeh;
+	bool vehDamaged;
 	bool hasLastSpawn;
 };
 Status GetStatus();
+
+// Quick GPS navigation types & API
+enum NavGroup : uint8_t {
+	NAV_GRP_ALL      = 0,
+	NAV_GRP_STORY    = 1,
+	NAV_GRP_SERVICES = 2,
+	NAV_GRP_SHOPS    = 3,
+	NAV_GRP_SAVED    = 4,
+	NAV_GRP_COUNT    = 5
+};
+
+enum NavCat : uint8_t {
+	NAV_CAT_MISSION   = 0,
+	NAV_CAT_MODSHOP   = 1,
+	NAV_CAT_SAFEHOUSE = 2,
+	NAV_CAT_AMMU      = 3,
+	NAV_CAT_VEHICLE   = 4,
+	NAV_CAT_GAS       = 5,
+	NAV_CAT_CLOTHING  = 6,
+	NAV_CAT_STORE     = 7,
+	NAV_CAT_BARBER    = 8,
+	NAV_CAT_CLUB      = 9,
+	NAV_CAT_HOSPITAL  = 10,
+	NAV_CAT_RACE      = 11,
+	NAV_CAT_HELIPAD   = 12,
+	NAV_CAT_MARINA    = 13,
+	NAV_CAT_SAVED     = 14,
+	NAV_CAT_COUNT     = 15
+};
+
+constexpr int kNavMaxSpotsPerCat = 6;
+
+struct NavSpot {
+	char name[40];
+	char place[32];
+	float x, y, z;
+	float distM;
+	uint8_t cat;
+	bool valid;
+};
+
+struct NavCatState {
+	uint8_t cat;
+	uint8_t group;
+	uint8_t icon;
+	uint8_t accentRgb[3];
+	char label[20];
+	int spotCount;
+	NavSpot spots[kNavMaxSpotsPerCat];
+};
+
+struct NavSnapshot {
+	int catCount;
+	NavCatState cats[NAV_CAT_COUNT];
+	bool nativeBlipsReady;
+	bool nativeWaypointReady;
+	bool nativeWaypointActive;
+	uint32_t rev;
+};
+
+const char* NavGroupName(uint8_t group);
+void SetNavActive(bool active);
+void QueueWaypoint(float x, float y, float z, uint8_t cat, uint8_t icon,
+	const uint8_t accentRgb[3], const char* name, const char* place);
+void QueueClearWaypoint();
+void GetNavSnapshot(NavSnapshot* out);
 
 }

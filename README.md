@@ -8,7 +8,7 @@
 ![Story Mode Only](https://img.shields.io/badge/Mode-Offline%20Story%20Only-10b981?style=flat-square)
 ![License](https://img.shields.io/badge/License-CC%20BY--NC--SA%204.0-8b5cf6?style=flat-square)
 
-Spawn any of Leonida's **254 vehicles**, dial police heat from **0 to 6 stars**, fly freely across Vice City, bookmark your favorite spots, shape time and seasons, unleash chaos, or strip away post-processing blur — all inside a smooth frosted-glass 4K overlay with custom UI sound effects and automatic save/restore.
+Spawn any of Leonida's **254 vehicles**, route straight to any mission, shop, safehouse, or bookmark with **Quick GPS**, dial police heat from **0 to 6 stars**, fly freely across Vice City, shape time and seasons, unleash chaos, or strip away post-processing blur — all inside a smooth frosted-glass 4K overlay with custom UI sound effects and automatic save/restore.
 
 > **Offline Story Mode Only:** Vice Suite is built strictly for offline single-player fun on jailbroken PS5 consoles and automatically locks cheats whenever PSN is signed in.
 
@@ -30,6 +30,7 @@ Spawn any of Leonida's **254 vehicles**, dial police heat from **0 to 6 stars**,
 
 | Tab | What You Can Do |
 | :--- | :--- |
+| **Quick GPS** | Press **`R3 + D-Pad Left`** anywhere to open the Quick GPS overlay: filter **200+ live Leonida map blips** across **All / Story / Services / Shops / Saved** (`L1`/`R1`) with real localized mission & store names, cycle closest-first spots with `D-Pad Left/Right`, set native GTA VI GPS routes (`Cross`), clear active routes (`Square`), and automatically exclude the inactive protagonist's personal vehicle. |
 | **Pinned** | Star any cheat or favorite car with **`Square (□)`** and access all your go-to shortcuts in one auto-appearing quick tab (saved between sessions). |
 | **Player** | God mode, Infinite ammo & no reload, Never wanted, Clear wanted level, **Wanted level (`0–6` stars)**, **Full Restore** (health, armour & vehicle), Unlimited stamina, No fall damage, **No-clip / free-fly**, Super sprint, Super jump, Moon gravity, **Max all money** (fills Pocket Cash `$20k`, BuckMe Checking, Family Savings & Home Stash safely up to unlocked limits), No money decrease (blocks spending & Wasted/Busted confiscation), Max character stats, and Reset all money. |
 | **Spawner** | Call in all **254 Leonida vehicles** across **11 classes**, jump alphabetically through the full **A–Z catalog** with `D-Pad Left/Right`, re-spawn from **Recent Spawns** (last 10), or launch straight from **Pinned Vehicles**. |
@@ -46,12 +47,13 @@ Spawn any of Leonida's **254 vehicles**, dial police heat from **0 to 6 stars**,
 | Button | Action |
 | :--- | :--- |
 | **`R3 + D-Pad Right`** | Open / close Vice Suite |
-| **`L1` / `R1`** | Switch tabs |
+| **`R3 + D-Pad Left`** | Open / close **Quick GPS** *(live map blips & native GPS routing)* |
+| **`L1` / `R1`** | Switch tabs *(or Quick GPS filter groups: All / Story / Services / Shops / Saved)* |
 | **`D-Pad Up` / `Down`** | Move cursor *(hold to accelerate scroll)* |
-| **`D-Pad Left` / `Right`** | Adjust sliders, stars (`0–6`), choices, or jump A–Z letters |
-| **`Cross (✕)`** | Select / toggle / spawn vehicle / warp to bookmark |
-| **`Circle (○)`** | Back one level / close menu |
-| **`Square (□)`** | Pin or unpin cheats & vehicles *(or clear a saved bookmark)* |
+| **`D-Pad Left` / `Right`** | Adjust sliders, stars (`0–6`), choices, jump A–Z letters, or cycle closest Quick GPS spots |
+| **`Cross (✕)`** | Select / toggle / spawn vehicle / warp to bookmark / set Quick GPS route |
+| **`Circle (○)`** | Back one level / close menu or Quick GPS |
+| **`Square (□)`** | Pin or unpin cheats & vehicles *(clear active GPS route in Quick GPS, or clear a bookmark)* |
 | **`Triangle (△)`** | Save / overwrite bookmark slot in **Saved locations** |
 
 ### In-World Hotkeys *(when toggled on)*
@@ -107,9 +109,9 @@ vice-suite/
 ├── src/
 │   ├── main.cpp                # Entry point (pad_bootstrap), PSN safety gate & main loop
 │   ├── core/                   # GotHook, Input, VideoOut, Sound, PinStore, Notify, Runtime, Log
-│   ├── game/                   # Offsets, Vehicles, VehicleCatalog, Engine{Core,Patches,Player,Vehicle,World}
-│   ├── menu/                   # Menu UI engine, Features state & tabbed pages
-│   └── overlay/                # Overlay loop, BlurEngine, Rasterizer, PanelRenderer, HudRenderer, UiAssets, HdrLut
+│   ├── game/                   # Offsets, Vehicles, VehicleCatalog, Engine{Core,Nav,Patches,Player,Vehicle,World}
+│   ├── menu/                   # Menu UI engine, QuickGps controller, Features state & tabbed pages
+│   └── overlay/                # Overlay loop, BlurEngine, Rasterizer, PanelRenderer, QuickGpsRenderer, HudRenderer, UiAssets, HdrLut
 ├── loader/                     # Standalone & auto-attach etaHEN ELF payload + ps5debug-NG injector & XOM mailbox
 ├── tools/
 │   ├── bake_assets.mm          # macOS CoreText/CoreGraphics 4K font & vector icon generator
