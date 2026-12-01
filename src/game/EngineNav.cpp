@@ -63,6 +63,13 @@ namespace {
 
 		void Reset() { count = 0; }
 
+		// PS5 maps GTA VI's GXT2 (aux) direct streaming memory at 0x80000000000..0x8FFFFFFFFFF,
+		// which is CPU-readable RW memory (used directly by 0x8BE9B30) but rejected by sceKernelVirtualQuery.
+		static bool IsAuxDirect(uint64_t addr, uint64_t len)
+		{
+			return addr >= 0x80000000000ull && addr + len > addr && addr + len <= 0x90000000000ull;
+		}
+
 		bool Readable(uint64_t addr, uint64_t len)
 		{
 			if (addr < 0x100000ull || len == 0 || addr + len < addr) return false;
@@ -82,6 +89,12 @@ namespace {
 				ranges[(int)((addr >> 16) % (uint64_t)kCap)] = { s, e };
 			}
 			return true;
+		}
+
+		bool ReadableOrAux(uint64_t addr, uint64_t len)
+		{
+			if (IsAuxDirect(addr, len)) return true;
+			return Readable(addr, len);
 		}
 	};
 
@@ -201,11 +214,11 @@ namespace {
 			uint64_t p0 = *(const uint64_t*)(arrPtr + (uint64_t)i * stride);
 			if (p0 < 0x100000ull || !s_vma.Readable(p0, 8)) continue;
 			uint64_t p1 = *(const uint64_t*)p0;
-			if (p1 < 0x100000ull || !s_vma.Readable(p1, 16)) continue;
+			if ((p1 & 7ull) != 0 || !s_vma.ReadableOrAux(p1, 16)) continue;
 			uint32_t nb = *(const uint32_t*)p1;
 			uint64_t bptr = *(const uint64_t*)(p1 + 8);
 			if (nb == 0 || nb > 65536u || (nb & (nb - 1u)) != 0) continue;
-			if (bptr < 0x100000ull || !s_vma.Readable(bptr, (uint64_t)nb * 0x110ull)) continue;
+			if ((bptr & 7ull) != 0 || !s_vma.ReadableOrAux(bptr, (uint64_t)nb * 0x110ull)) continue;
 			s_gxtTables[n++] = { nb, bptr };
 		}
 		// Insertion sort descending by nbuckets (largest tables probed first)
@@ -240,9 +253,9 @@ namespace {
 						const uint8_t* ent = bucket + 16 + s * 16;
 						if (*(const uint32_t*)ent == hash) {
 							uint64_t eptr = *(const uint64_t*)(ent + 8);
-							if (!s_vma.Readable(eptr, 16)) return nullptr;
+							if (!s_vma.ReadableOrAux(eptr, 16)) return nullptr;
 							uint64_t sptr = *(const uint64_t*)(eptr + 8);
-							if (!s_vma.Readable(sptr, 2)) return nullptr;
+							if (!s_vma.ReadableOrAux(sptr, 2)) return nullptr;
 							return (const char*)sptr;
 						}
 					} else if (ctrl == 0x80u) {
@@ -407,8 +420,14 @@ namespace {
 	}
 
 	void AddSpotToCat(NavCatState& cs, const char* name, const char* place,
-		float x, float y, float z, float dist)
+		float x, float y, float z, float dist, uint8_t prio = 0)
 	{
+		// Pack priority into sort key via effective distance (priority spots sort before lower-priority spots)
+		auto sortKey = [](const NavSpot& s) -> float {
+			return s.distM + (s.cat == NAV_CAT_MISSION && strcmp(s.place, "Criminal Compound") == 0 ? 50000.0f : 0.0f);
+		};
+		float myKey = dist + (prio == 0 && cs.cat == NAV_CAT_MISSION && place && strcmp(place, "Criminal Compound") == 0 ? 50000.0f : 0.0f);
+
 		NavSpot sp = {};
 		snprintf(sp.name, sizeof(sp.name), "%s", name ? name : cs.label);
 		snprintf(sp.place, sizeof(sp.place), "%s", place ? place : "");
@@ -419,15 +438,15 @@ namespace {
 		sp.cat = cs.cat;
 		sp.valid = true;
 
-		// Insertion sort ascending by distance (always keeps #1 closest at index 0)
+		// Insertion sort ascending by priority + distance (keeps closest real Story Missions at #1)
 		int pos = cs.spotCount;
 		if (pos >= kNavMaxSpotsPerCat) {
-			if (dist >= cs.spots[kNavMaxSpotsPerCat - 1].distM) return;
+			if (myKey >= sortKey(cs.spots[kNavMaxSpotsPerCat - 1])) return;
 			pos = kNavMaxSpotsPerCat - 1;
 		} else {
 			cs.spotCount++;
 		}
-		while (pos > 0 && cs.spots[pos - 1].distM > dist) {
+		while (pos > 0 && sortKey(cs.spots[pos - 1]) > myKey) {
 			cs.spots[pos] = cs.spots[pos - 1];
 			pos--;
 		}
@@ -500,12 +519,14 @@ namespace {
 			uint32_t stHash = *(const uint32_t*)(blip + 0x100);
 			uint32_t h110   = *(const uint32_t*)(blip + 0x110);
 			uint32_t baseHash = 0;
+			uint32_t styleGxtHash = 0;
 			uint64_t stylePtr = *(const uint64_t*)(blip + 0xE0);
 			if (stylePtr >= 0x100000ull && s_vma.Readable(stylePtr, 0x60)) {
-				baseHash = *(const uint32_t*)(stylePtr + 0x54);
+				styleGxtHash = *(const uint32_t*)(stylePtr + 0x40);
+				baseHash     = *(const uint32_t*)(stylePtr + 0x54);
 			}
 
-			// Resolve blip label: custom char* (+0xC0) or live GXT2 hash (+0xC8)
+			// Resolve blip label: custom char* (+0xC0), live GXT2 hash (+0xC8), or style GXT2 fallback (+0x40)
 			const char* rawName = nullptr;
 			uint64_t customStr = *(const uint64_t*)(blip + 0xC0);
 			if (customStr >= 0x100000ull && s_vma.Readable(customStr, 2)) {
@@ -513,28 +534,34 @@ namespace {
 			} else {
 				uint32_t gxtHash = *(const uint32_t*)(blip + 0xC8);
 				if (gxtHash != 0) rawName = LookupGxtString(gxtHash);
+				if (!rawName && styleGxtHash != 0) rawName = LookupGxtString(styleGxtHash);
 			}
 
 			char clean[64];
 			SanitizeGxtText(rawName, clean, (int)sizeof(clean));
+			const char* displayClean = clean;
+			if (strstr(displayClean, "Mission Blip: ") == displayClean && displayClean[14] != 0) {
+				displayClean += 14;
+			}
 
 			uint8_t cat = NAV_CAT_COUNT;
 			const char* defaultPlace = "Leonida";
-			if (!ClassifyBlip(stHash, baseHash, h110, col, dist, clean, &cat, &defaultPlace)) continue;
+			if (!ClassifyBlip(stHash, baseHash, h110, col, dist, displayClean, &cat, &defaultPlace)) continue;
 			if (cat >= NAV_CAT_COUNT) continue;
 
-			// Keep full clean name ("RON Gas - Little Cuba", "Mitchel Auto Center", "Guns Aplenty!")
+			// Keep full clean name ("Twist Wrist, Smash, Grab", "Mitchel Auto Center", "Guns Aplenty!")
 			char nameBuf[40];
 			char placeBuf[32];
-			if (clean[0]) {
-				snprintf(nameBuf, sizeof(nameBuf), "%s", clean);
+			if (displayClean[0]) {
+				snprintf(nameBuf, sizeof(nameBuf), "%s", displayClean);
 				snprintf(placeBuf, sizeof(placeBuf), "%s", defaultPlace);
 			} else {
 				snprintf(nameBuf, sizeof(nameBuf), "%s", defaultPlace);
 				snprintf(placeBuf, sizeof(placeBuf), "Leonida");
 			}
 
-			AddSpotToCat(cats[cat], nameBuf, placeBuf, bx, by, bz, dist);
+			uint8_t prio = (baseHash == 0xF888671Cu && col == 0xFFA674FFu) ? 1u : 0u;
+			AddSpotToCat(cats[cat], nameBuf, placeBuf, bx, by, bz, dist, prio);
 			added++;
 		}
 		return added;

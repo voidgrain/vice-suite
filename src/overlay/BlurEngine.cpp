@@ -270,8 +270,8 @@ int CountPanelSentinels(uint64_t buffer, uint32_t expect, uint32_t botY)
 
 int CountQuickGpsSentinels(uint64_t buffer, uint32_t expect, uint32_t botY)
 {
-	uint32_t sy[4] = { kQgpsSentTopY, kQgpsSentTopY, botY, botY };
-	return CountSentinelsAt(buffer, kQgpsX, kQgpsY, kQgpsSentX, sy, 4, expect);
+	uint32_t sy[6] = { kQgpsSentTopY, kQgpsSentTopY, kQgpsSentMidY, kQgpsSentMidY, botY, botY };
+	return CountSentinelsAt(buffer, kQgpsX, kQgpsY, kQgpsSentX, sy, 6, expect);
 }
 
 int CountToastSentinels(uint64_t buffer, uint32_t expect, uint32_t toastY)

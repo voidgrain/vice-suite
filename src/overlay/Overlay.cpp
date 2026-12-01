@@ -431,7 +431,7 @@ void Poll()
 				s_preSpeedo = false;
 			}
 			bool wantBackPanel  = panelLive  && (!s_prePanel  || g_snap.rev != s_lastBackPanelRev);
-			bool wantBackQgps   = qgpsLive   && (!s_preQgps   || QuickGpsCacheRev() != s_lastBackQgpsRev);
+			bool wantBackQgps   = qgpsLive   && (!s_preQgps   || QuickGpsPendingRev() != s_lastBackQgpsRev);
 			bool wantBackToast  = toastLive  && (!s_preToast  || g_toast.rev != s_lastBackToastRev);
 			bool wantBackSpeedo = speedoLive && (!s_preSpeedo);
 			if (wantBackPanel || wantBackQgps || wantBackToast || wantBackSpeedo) {

@@ -17,9 +17,17 @@ namespace {
 		SCE_PAD_BUTTON_CROSS | SCE_PAD_BUTTON_CIRCLE | SCE_PAD_BUTTON_SQUARE | SCE_PAD_BUTTON_TRIANGLE |
 		SCE_PAD_BUTTON_L1 | SCE_PAD_BUTTON_R1 | SCE_PAD_BUTTON_R3;
 
+	const char* const kGroupSubtitles[Engine::NAV_GRP_COUNT] = {
+		"All Destinations",
+		"Story & Missions",
+		"Services & Rides",
+		"Shops & Nightlife",
+		"Saved Locations"
+	};
+
 	struct EntryRef {
-		int catIdx;     // index into nav.cats[]
-		int spotIdx;    // fixed spot index (used on SAVED tab) or -1 to use s_spotByCat[cat]
+		int catIdx;
+		int spotIdx;
 		bool isSavedDirect;
 	};
 
@@ -32,15 +40,12 @@ namespace {
 	int s_spotByCat[Engine::NAV_CAT_COUNT] = {};
 	uint32_t s_lastNavRev = 0;
 	uint32_t s_viewRev = 0;
-
-	char s_ctxTag[16] = {};
-	uint8_t s_ctxRgb[3] = { 230, 130, 164 };
+	char s_ctxTag[20] = {};
 
 	int BuildFilteredList(const Engine::NavSnapshot& nav, uint8_t group, EntryRef out[kMaxRows])
 	{
 		int n = 0;
 		if (group == Engine::NAV_GRP_SAVED) {
-			// Show each saved bookmark as its own direct row for 1-click routing/warping
 			for (int i = 0; i < nav.catCount; i++) {
 				if (nav.cats[i].cat != Engine::NAV_CAT_SAVED) continue;
 				for (int s = 0; s < nav.cats[i].spotCount && n < kMaxRows; s++) {
@@ -85,32 +90,30 @@ namespace {
 		int count = BuildFilteredList(nav, s_activeGroup, list);
 		if (count <= 0) { s_selRow = 0; s_scroll = 0; return; }
 
-		auto tryFocus = [&](uint8_t catId, const char* tag, uint8_t r, uint8_t g, uint8_t b) -> bool {
+		auto tryFocus = [&](uint8_t catId, const char* tag) -> bool {
 			int row = FindCatRow(nav, list, count, catId);
 			if (row < 0) return false;
 			s_selRow = row;
 			s_spotByCat[catId] = 0;
 			snprintf(s_ctxTag, sizeof(s_ctxTag), "%s", tag);
-			s_ctxRgb[0] = r; s_ctxRgb[1] = g; s_ctxRgb[2] = b;
 			ClampScroll(count);
 			return true;
 		};
 
 		if (st.wanted > 0) {
-			if (tryFocus(Engine::NAV_CAT_SAFEHOUSE, "ESCAPE", 230, 130, 164)) return;
-			if (tryFocus(Engine::NAV_CAT_MODSHOP,   "ESCAPE", 230, 130, 164)) return;
+			if (tryFocus(Engine::NAV_CAT_SAFEHOUSE, "Escape Wanted")) return;
+			if (tryFocus(Engine::NAV_CAT_MODSHOP,   "Escape Wanted")) return;
 		}
 		if (st.inVeh && st.vehDamaged) {
-			if (tryFocus(Engine::NAV_CAT_MODSHOP, "REPAIR", 240, 196, 90)) return;
+			if (tryFocus(Engine::NAV_CAT_MODSHOP, "Vehicle Repair")) return;
 		}
 		if (!st.inVeh) {
 			int vRow = FindCatRow(nav, list, count, Engine::NAV_CAT_VEHICLE);
 			if (vRow >= 0 && nav.cats[list[vRow].catIdx].spots[0].distM >= 40.0f) {
-				if (tryFocus(Engine::NAV_CAT_VEHICLE, "YOUR RIDE", 125, 211, 252)) return;
+				if (tryFocus(Engine::NAV_CAT_VEHICLE, "Your Ride")) return;
 			}
 		}
 
-		// Default to top category cleanly (usually Mission or Mod Shop)
 		s_selRow = 0;
 		s_scroll = 0;
 		ClampScroll(count);
@@ -126,18 +129,20 @@ namespace {
 		v.activeGroup = s_activeGroup;
 
 		if (s_open) {
+			const char* grpSub = (s_activeGroup < Engine::NAV_GRP_COUNT)
+				? kGroupSubtitles[s_activeGroup] : "All Destinations";
+			if (s_activeGroup == Engine::NAV_GRP_ALL && s_ctxTag[0]) {
+				snprintf(v.subTitle, sizeof(v.subTitle), "%s", s_ctxTag);
+			} else {
+				snprintf(v.subTitle, sizeof(v.subTitle), "%s", grpSub);
+			}
+
 			EntryRef list[kMaxRows];
 			int count = BuildFilteredList(nav, s_activeGroup, list);
 			ClampScroll(count);
 			v.rowCount = count;
 			v.selRow = s_selRow;
 			v.scroll = s_scroll;
-			if (s_activeGroup == Engine::NAV_GRP_ALL && s_ctxTag[0]) {
-				snprintf(v.contextTag, sizeof(v.contextTag), "%s", s_ctxTag);
-				v.contextRgb[0] = s_ctxRgb[0];
-				v.contextRgb[1] = s_ctxRgb[1];
-				v.contextRgb[2] = s_ctxRgb[2];
-			}
 
 			for (int i = 0; i < count; i++) {
 				const Engine::NavCatState& cat = nav.cats[list[i].catIdx];
@@ -152,21 +157,35 @@ namespace {
 				r.selected = (i == s_selRow);
 				r.cat = cat.cat;
 				r.icon = cat.icon;
-				r.accentRgb[0] = cat.accentRgb[0];
-				r.accentRgb[1] = cat.accentRgb[1];
-				r.accentRgb[2] = cat.accentRgb[2];
 				if (list[i].isSavedDirect) {
 					snprintf(r.title, sizeof(r.title), "%s", sp.name);
 					snprintf(r.subtitle, sizeof(r.subtitle), "%s", sp.place);
+					snprintf(r.place, sizeof(r.place), "%s", sp.place);
 					r.spotIdx = 0;
 					r.spotCount = 1;
 				} else {
 					snprintf(r.title, sizeof(r.title), "%s", cat.label);
 					snprintf(r.subtitle, sizeof(r.subtitle), "%s", sp.name);
+					snprintf(r.place, sizeof(r.place), "%s", sp.place);
 					r.spotIdx = spIdx;
 					r.spotCount = cat.spotCount;
 				}
 				FormatDist(sp.distM, r.distStr, (int)sizeof(r.distStr));
+			}
+
+			if (count > 0) {
+				const RowView& sr = v.rows[s_selRow];
+				if (sr.spotCount > 1) {
+					snprintf(v.desc, sizeof(v.desc), "%s - Left/Right cycles %d nearby spots.",
+						sr.place[0] ? sr.place : sr.title, sr.spotCount);
+				} else {
+					snprintf(v.desc, sizeof(v.desc), "%s - Press Cross for GPS route or Triangle to warp.",
+						sr.place[0] ? sr.place : sr.title);
+				}
+			} else if (s_activeGroup == Engine::NAV_GRP_SAVED) {
+				snprintf(v.desc, sizeof(v.desc), "Save up to 5 spots in World -> Saved locations.");
+			} else {
+				snprintf(v.desc, sizeof(v.desc), "Scanning active Leonida map destinations...");
 			}
 		}
 
@@ -256,11 +275,9 @@ void Tick()
 
 	Engine::NavSnapshot nav;
 	Engine::GetNavSnapshot(&nav);
-	bool dirty = false;
 
 	if (nav.rev != s_lastNavRev) {
 		s_lastNavRev = nav.rev;
-		dirty = true;
 		if (s_pendingPreFocus && nav.catCount > 0) {
 			ApplySmartPreFocus(nav, Engine::GetStatus());
 			s_pendingPreFocus = false;
@@ -287,14 +304,12 @@ void Tick()
 		count = BuildFilteredList(nav, s_activeGroup, list);
 		ClampScroll(count);
 		Sound::Play(Sound::TAB);
-		dirty = true;
 	} else if ((stepU || stepD) && count > 1) {
 		int dir = stepD ? +1 : -1;
 		s_selRow = (s_selRow + dir + count) % count;
 		s_ctxTag[0] = 0;
 		ClampScroll(count);
 		Sound::Play(Sound::MOVE);
-		dirty = true;
 	} else if ((stepL || stepR) && count > 0) {
 		const EntryRef& er = list[s_selRow];
 		const Engine::NavCatState& cat = nav.cats[er.catIdx];
@@ -305,7 +320,6 @@ void Tick()
 			s_spotByCat[cat.cat] = sp;
 			s_ctxTag[0] = 0;
 			Sound::Play(Sound::MOVE);
-			dirty = true;
 		}
 	}
 
@@ -350,9 +364,9 @@ void Tick()
 		}
 	}
 
-	if (dirty) {
-		BuildAndPublish(nav);
-	}
+	// Publish while open so selection glide & tab underline animate smoothly;
+	// PublishQuickGps() compares full view + anim positions and is a no-op once settled!
+	BuildAndPublish(nav);
 }
 
 } // namespace QuickGps
